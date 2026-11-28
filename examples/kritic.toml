@@ -46,7 +46,7 @@
 # token_budget = 2900                           # KRITIC_TOKEN_BUDGET: rows x tokens per laya batch (latency cliff above ~3.7k)
 # max_seq_tokens = 2048                         # KRITIC_MAX_SEQ_TOKENS
 # request_s = 60                                # KRITIC_KEV_REQUEST_S: one request; recovery never stops externally managed laya
-# critic_deadline_s = 600                       # KRITIC_CRITIC_DEADLINE_S: a whole critic pass returns what it has after this
+# critic_deadline_s = 240                       # KRITIC_CRITIC_DEADLINE_S: leave response headroom below common 300s MCP limits
 # Optional second Kev service for the vision GPU while its lane is idle. Kritic stops it
 # before vision work and after the idle timeout. Unset to use only laya_url. Commands are
 # explicit process-control capabilities; leave them empty unless this host setup is reviewed.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Clarify local control phases so missing initial evidence requests gathering
+  instead of premature escalation; keep the conservative confidence gate. Support
+  cold model startup within the 300-second local-task budget. Lower the default
+  critic-pass deadline to 240 seconds to leave headroom under common MCP limits;
+  unfinished review coverage remains explicit.
+
 - Add a deferred `cli_run.task` local evidence loop: Qwen proposes bounded reads
   and searches, Kev selects typed actions, and Rust retains hashed evidence without
   frontier callbacks between steps. Explicit corpus/budgets, persistent partial

@@ -757,7 +757,8 @@ impl Config {
             gpu_wait_s: s.num("server.gpu_wait_s", 900),
             kev_request_s: s.num("kev.request_s", 60),
             // 60 chunks at the measured ~2 s each is ~2 min; ten minutes means something stalled.
-            critic_deadline_s: s.num("kev.critic_deadline_s", 600),
+            // Leave room to return partial evidence before common 300s MCP call limits.
+            critic_deadline_s: s.num("kev.critic_deadline_s", 240),
             unity_editor: s.get("unity.editor").map(PathBuf::from),
             unity_hub_editors: s.path("unity.hub_editors", default_unity_hub()),
             context_limit: s.num("review.context_limit", 1_000_000),
