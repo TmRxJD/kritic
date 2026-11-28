@@ -85,7 +85,7 @@ pub fn recommendations(snapshot: &Value) -> Vec<Value> {
                 "large_outputs",
                 "medium",
                 large * 8,
-                json!({"outputs_at_least_10000_characters":large,"tool_output_chars":n(session,"tool_output_chars"),"characters_are_not_tokens":true}),
+                json!({"outputs_at_least_20000_characters":large,"tool_output_chars":n(session,"tool_output_chars"),"characters_are_not_tokens":true}),
                 "Keep raw output in permanent evidence and return statuses plus the needed excerpts or structured projection. Use existing digest/trim or local evidence tools for bulk reading; retain failures and evidence paths.",
             );
         }

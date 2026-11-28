@@ -39,6 +39,15 @@ fn missing_usage_does_not_turn_tools_into_token_estimates() {
 }
 
 #[test]
+fn large_output_evidence_names_the_collector_threshold() {
+    let findings = recommendations(&json!({"sessions":[{"large_outputs":3}]}));
+    assert_eq!(
+        findings[0]["evidence"]["outputs_at_least_20000_characters"],
+        3
+    );
+}
+
+#[test]
 fn changing_windows_are_descriptive_not_causal_savings() {
     let old = json!({"generated_at":"old","telemetry":{"totals":{"output_tokens":500}}});
     let now = json!({"totals":{"output_tokens":100}});
