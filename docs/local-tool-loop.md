@@ -14,7 +14,7 @@ deferred contract once. `task`, `batch` and single-command arguments are exclusi
   "cwd":"/absolute/project",
   "corpus":["src/server.rs"],
   "local":{"url":"http://127.0.0.1:11440","model":"qwen3.5:9b-text-local"},
-  "budgets":{"steps":12,"timeout_s":120,"output_bytes":4000}
+  "budgets":{"steps":12,"timeout_s":300,"output_bytes":4000}
 }}
 ```
 
@@ -42,8 +42,12 @@ ownership. Dedicated Kev and Qwen GPUs can remain active together.
 The runner uses `/v1/chat/completions` with a strict action response schema and
 reasoning disabled. The router's Ollama-compatible `/api/chat` is for vision;
 it is not the text-planning endpoint. Context allocation remains router policy.
+Cold model loading can take several minutes; the default job budget is 300
+seconds. Choose a smaller budget for warm workers. A timed-out HTTP
+request does not guarantee cancellation of a job already admitted by an external
+model server; its scheduler and stage limits still govern that work.
 
-Defaults: 12 steps, 120 seconds, 256 files, 256,000 source bytes and 4,000 serialized
+Defaults: 12 steps, 300 seconds, 256 files, 256,000 source bytes and 4,000 serialized
 evidence bytes. Bounds apply to the whole local job. Context and model responses
 also have fixed caps. The output budget covers evidence, not JSON status overhead.
 Every result retains a permanent evidence directory with request, proposed actions,
