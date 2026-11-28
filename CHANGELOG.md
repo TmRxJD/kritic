@@ -9,6 +9,7 @@
 - Expose the critic through a compact deferred MCP schema and `kritic token-critic`
   CLI, with opt-in periodic review during ongoing sessions and explicit coverage gaps.
 - Keep large-output evidence labels aligned with the collector's 20,000-character threshold.
+- Include token critic setup instructions in the installed agent reference.
 
 - Default hybrid Qwen planning to reasoning low / 2,048 tokens after exact-request
   replays improved on reasoning off / 512 tokens; individual effects were not isolated. Preserve planner inputs,
