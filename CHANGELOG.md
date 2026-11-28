@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Enable bounded reasoning for hybrid Qwen planning by default after exact-request
-  replays exposed broad scans with reasoning disabled. Preserve planner inputs,
+- Default hybrid Qwen planning to reasoning low / 2,048 tokens after exact-request
+  replays improved on reasoning off / 512 tokens; individual effects were not isolated. Preserve planner inputs,
   HTTP requests and raw responses, and give terminal Kev checks the full selected
   packet. Non-thinking local models can explicitly set `reasoning=false`.
 

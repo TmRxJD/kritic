@@ -43,7 +43,7 @@ impl Default for Budgets {
 pub struct LocalModel {
     pub url: String,
     pub model: String,
-    /// Hybrid Qwen planning needs reasoning; disable only for a compatible non-thinking model.
+    /// Enable the hybrid planning profile (reasoning plus a larger output budget).
     #[serde(default = "reasoning_default")]
     pub reasoning: bool,
 }

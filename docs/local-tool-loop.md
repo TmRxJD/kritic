@@ -42,9 +42,11 @@ ownership. Dedicated Kev and Qwen GPUs can remain active together.
 The runner uses `/v1/chat/completions` with a strict action response schema.
 Hybrid Qwen reasoning is enabled by default with a 2,048-token local output cap;
 set `local.reasoning=false` for a compatible non-thinking model (512-token cap).
-Disabling reasoning on the tested hybrid model caused broad scans and redundant
-reads; exact saved-request replays with reasoning enabled chose the targeted search
-and evidence-backed finish. These are local tokens, not cloud subscription tokens.
+In exact saved-request replays, the tested hybrid model chose broad scans and
+redundant reads with reasoning off / 512 tokens, and the targeted search and
+evidence-backed finish with reasoning low / 2,048 tokens. Both settings changed;
+their individual effects were not isolated. These are local tokens, not cloud
+subscription tokens.
 The router's Ollama-compatible `/api/chat` is for vision;
 it is not the text-planning endpoint. Context allocation remains router policy.
 Cold model loading can take several minutes; the default job budget is 240
