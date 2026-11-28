@@ -25,7 +25,37 @@ If access prevents an upstream PR, retain the patch and report the exact blocker
 an upstream fix/PR exists until verified. These instructions authorize contributing Kritic fixes
 as part of invoking this test-release skill; they do not authorize publishing the user's project.
 
+## Efficient execution before review
+
+Before a tool sequence, define the next decision and the evidence it needs. Group
+independent lookups/checks in one execution and project their results before
+returning to the model. One JavaScript wrapper per command is not effective Code
+Mode. Prefer `cli_run` with `batch` for related commands when supported; retrieve
+its deferred contract once with `{"batch":{"schema":true}}`. Return compact
+statuses, findings and evidence paths; inspect saved output without rerunning a
+mutation. Explicit concurrency only, failed dependencies skipped, no automatic
+retry. Declare all child scopes and preserve permission/update gates. Existing
+clients need reconnection to load a newly installed tool schema.
+
+For host-native tools, batch independent calls with `Promise.allSettled`, then
+print a small decision packet rather than complete responses. Reuse unchanged
+evidence, avoid short polling and give each reviewer a bounded question and stop
+condition. Do not launch broad, unbounded review agents. These directives apply
+before end-of-task criticism; they do not authorize automatic handoffs, context
+trimming, model calls or subscription-budget claims. See `docs/command-batching.md`.
+
 ## Review workflow
+
+### Local tool orchestration is optional and separate from critic timing
+
+For dependent reads/searches, discover `cli_run` with `task={"schema":true}` once,
+then supply a precise evidence goal, absolute cwd and explicit file/directory corpus.
+Configured local Qwen proposes actions, Kev selects typed decisions and Rust runs
+the loop without frontier callbacks between reads. Review returned source hashes,
+locations and escalation reasons. This first executor is read-only: no shell,
+writes or arbitrary host MCP calls. Kev never generates coding output. See
+`docs/local-tool-loop.md`; use `cli_run.batch` for already known approved commands
+and native host Code Mode for other tools. Neither path grants new permissions.
 
 ### Optional worktree coordination is a separate companion
 

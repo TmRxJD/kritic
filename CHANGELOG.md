@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+- Default hybrid Qwen planning to reasoning low / 2,048 tokens after exact-request
+  replays improved on reasoning off / 512 tokens; individual effects were not isolated. Preserve planner inputs,
+  HTTP requests and raw responses, and give terminal Kev checks the full selected
+  packet. Non-thinking local models can explicitly set `reasoning=false`.
+
+- Restrict Kev control choices to the proposed phase with stable option order;
+  preserve source coordinates and tell the local planner to stop once the goal is
+  evidenced. Return only its selected snippets while retaining the full evidence
+  file, with regressions for phase legality, option order and packet selection.
+
+- Clarify local control phases so missing initial evidence requests gathering
+  instead of premature escalation; keep the conservative confidence gate. Support
+  cold model startup within a 240-second default local-task budget. Lower the default
+  critic-pass deadline to 240 seconds to leave headroom under common MCP limits;
+  unfinished review coverage remains explicit.
+
+- Add a deferred `cli_run.task` local evidence loop: Qwen proposes bounded reads
+  and searches, Kev selects typed actions, and Rust retains hashed evidence without
+  frontier callbacks between steps. Explicit corpus/budgets, persistent partial
+  results and fail-closed escalation; no shell, writes or automatic cloud fallback.
+- Keep the Hermes coordination capability probe reachable through the native
+  executor funnel without bypassing inner permission checks.
+
+- Add an opt-in native Hermes executor-only schema and pre-tool funnel, retaining
+  runtime-origin identity and existing checks on nested calls. Expand router hook
+  matching to all supported native events and log built-in tool identities.
+
+- Add deferred-schema command batches to `cli_run`: explicit bounded concurrency,
+  dependencies, whole-batch prevalidation, compact shared output budgets and no
+  automatic retries. Preserve ordered statuses and durable request/result evidence.
+- Stream command output into bounded permanent evidence before returning previews;
+  report capture failures explicitly and cancel abandoned reader tasks. Single MCP
+  calls default to 2,000 preview characters per stream. Clipping markers now fit
+  inside the requested budget.
+- Document real Tower Sim wrapper-only usage and batch-first orchestration limits;
+  the earlier Git/CI benchmark does not imply automatic adoption or quota savings.
+
 ## 0.5.0-test.14 — test release (2026-11-19)
 
 - Add explicit prompt cloud output-format selection for supporting OpenAI-compatible/OpenAI endpoints. A live compatible-API generation returned non-JSON; schema mode requests the canonical candidate contract while retaining strict decoding and original-prompt authority. Generic prompt-only compatibility remains the default.

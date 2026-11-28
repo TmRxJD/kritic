@@ -691,6 +691,12 @@ pub fn audit(cfg: &Config, tool: &str, result: &impl Serialize) {
         "quality": pick("quality"),
         "suggestion": pick("suggestion"),
         "latency_ms": pick("latency_ms"),
+        "mode": pick("mode"),
+        "success": pick("success"),
+        "exit_code": pick("exit_code"),
+        "duration_ms": pick("duration_ms"),
+        "returned_output_chars": pick("returned_output_chars"),
+        "evidence_dir": pick("evidence_dir"),
     });
     let path = &cfg.log_path;
     if let Some(dir) = path.parent() {

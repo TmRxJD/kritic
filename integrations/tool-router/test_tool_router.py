@@ -47,6 +47,7 @@ check('plan --none allows core', hook('pretool', 'mcp__kritic__status', sid='S3'
 check('detect unregistered', 'freshskill' in run('unregistered'), run('unregistered'))
 o = hook('pretool', 'Skill', {'skill': 'freshskill'}); check('deny unregistered skill', denied(o) and 'register' in o, o)
 check('session start lists unregistered', 'freshskill' in hook('session'))
+check('session start teaches real batching', 'One wrapper per command does not save model turns' in hook('session') and 'stop conditions' in hook('session'))
 check('prompt lists unregistered', 'freshskill' in hook('prompt'))
 run('register', 'freshskill', '--core'); check('allow after register', hook('pretool', 'Skill', {'skill': 'freshskill'}) == '')
 # presets
@@ -117,8 +118,9 @@ check('enforced again after bypass off', denied(hook('pretool', 'Bash', {'comman
 run('cli', 'enforce', 'off')
 # install / uninstall hooks
 run('install'); h = (cl / 'settings.json').read_text()
-check('install keeps rtk', 'rtk hook claude' in h and 'tool-router.py hook claude pretool' in h and 'Bash|PowerShell' in h and 'UserPromptSubmit' in h and 'SessionStart' in h)
+check('install keeps rtk', 'rtk hook claude' in h and 'tool-router.py hook claude pretool' in h and '"matcher": ".*"' in h and 'UserPromptSubmit' in h and 'SessionStart' in h)
 check('install codex', 'hook codex pretool' in (cx / 'hooks.json').read_text())
+check('builtin events logged', hook('pretool','exec_command',{'cmd':'known command'},sid='BUILTIN')=='' and json.loads(run('usage','BUILTIN'))['called'].get('builtin:exec_command')==1)
 run('uninstall'); s = (cl / 'settings.json').read_text(); check('uninstall clean', 'tool-router' not in s and 'rtk hook claude' in s)
 # usage / audit
 a = json.loads(run('usage', 'S1')); check('usage log', a['called'].get('mcp:unreal-mcp', 0) >= 1 and any('rea' in d for d in a['denied']), a)

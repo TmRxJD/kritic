@@ -86,11 +86,12 @@ def register(ctx):
     from hermes_cli.plugins import get_pre_tool_call_directive
     marker = 'coordination-capability-' + uuid.uuid4().hex
 
-    def probe(tool_name='', **kwargs):
-        return {'action': 'block', 'message': marker} if tool_name == marker else None
+    def probe(tool_name='', args=None, **kwargs):
+        matches = tool_name == 'list_tools' and (args or {}).get('_kritic_coordination_probe') == marker
+        return {'action': 'block', 'message': marker} if matches else None
 
     ctx.register_hook('pre_tool_call', probe)
-    action, message = get_pre_tool_call_directive(marker, {}, session_id=marker)
+    action, message = get_pre_tool_call_directive('list_tools', {'_kritic_coordination_probe': marker}, session_id=marker)
     if action != 'block' or message != marker:
         raise RuntimeError('This Hermes dispatcher did not honor the coordination blocking probe; enforcement is unavailable')
     ctx.register_hook('pre_tool_call', before_tool)

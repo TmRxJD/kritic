@@ -6,6 +6,7 @@
 pub mod checks;
 pub mod chunk;
 pub mod cli;
+pub mod clibatch;
 pub mod clirun;
 pub mod commit_policy;
 pub mod config;
@@ -41,6 +42,7 @@ pub mod server;
 pub mod setup_guidance;
 pub mod spec;
 pub mod staleness;
+pub mod tool_loop;
 mod tool_metadata;
 pub mod tools;
 pub mod ui;

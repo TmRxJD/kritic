@@ -79,7 +79,7 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
             "Inspect project processes, sockets and leftovers. clean=true kills identified orphans/socket inheritors; files are only reported. Review scope first."
         }
         "cli_run" => {
-            "Run a command with no shell: program + args array, stdin text, cwd, env, or a script {language, code}. Use instead of heredocs, sed/awk one-liners and `-c` strings. dry_run shows the resolved command."
+            "Delegate goal via task={goal,cwd,corpus}; local models own the read/search loop. task={schema:true} gives its contract. Or batch={commands:[{id,program,args}]}, single program+args or script."
         }
         "workflow_discover" => {
             "Find read-only workflows. Set an exact name, or query with include_schema, for argument schemas."
