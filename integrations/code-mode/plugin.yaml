@@ -1,0 +1,5 @@
+name: kritic-code-mode
+version: 0.1.0
+description: Native Code Mode funnel with preserved inner dispatch checks
+hooks:
+  - pre_tool_call

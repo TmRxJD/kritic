@@ -1,5 +1,8 @@
 # Tool call efficiency
 
+For general repository commands, use [command batching and output budgets](command-batching.md).
+The Git/CI fixture below is a narrower example, not a general Code Mode controller.
+
 Kritic can combine a common Git/CI read workflow into one MCP call. Enable it in Kritic's own configuration:
 
 ```toml

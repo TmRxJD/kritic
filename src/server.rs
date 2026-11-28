@@ -2009,14 +2009,37 @@ impl Kritic {
     #[tool(name = "cli_run")]
     pub async fn cli_run(
         &self,
-        Parameters(p): Parameters<crate::clirun::CliParams>,
-    ) -> Result<Json<crate::clirun::CliResult>, String> {
+        Parameters(mut p): Parameters<crate::clirun::CliParams>,
+    ) -> Result<Json<Value>, String> {
         let t0 = started("cli_run");
         let cfg = &self.kev.cfg;
-        let r = crate::clirun::run(p).await;
+        if let Some(batch) = p.batch.take() {
+            if p.program.is_some()
+                || p.script.is_some()
+                || !p.args.is_empty()
+                || p.cwd.is_some()
+                || p.stdin.is_some()
+                || !p.env.is_empty()
+                || p.timeout_s.is_some()
+                || p.max_output_chars.is_some()
+                || p.dry_run
+            {
+                return Err("batch must not be combined with single-command fields; put its options inside batch".into());
+            }
+            let result = crate::clibatch::run(cfg, batch).await?;
+            finished("cli_run", t0, &result);
+            audit(cfg, "cli_run", &result);
+            return Ok(Json(result));
+        }
+        // Server calls retain output from creation; clipping never destroys evidence.
+        if p.max_output_chars.is_none() {
+            p.max_output_chars = Some(2000);
+        }
+        let dir = crate::vision::run_dir(cfg, "cli_run");
+        let r = crate::clirun::run_captured(p, Some(&dir)).await;
         finished("cli_run", t0, &r);
         audit(cfg, "cli_run", &r);
-        Ok(Json(r))
+        Ok(Json(serde_json::to_value(r).map_err(|e| e.to_string())?))
     }
 
     /// List repo-specific evaluator plugins in <base_dir>/.kritic/plugins/ (manifests: name,

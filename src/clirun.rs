@@ -30,6 +30,11 @@ pub struct Script {
 
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 pub struct CliParams {
+    /// Optional command batch. Use {"schema":true} for its deferred contract; otherwise
+    /// {"commands":[{"id":"name","program":"rg","args":["pattern","src"]}]}.
+    /// Batch execution is handled by the server; do not combine with a single command.
+    #[serde(default)]
+    pub batch: Option<serde_json::Value>,
     /// Executable name or path, resolved on PATH/PATHEXT (`git`, `cargo`, `npm`). Not a shell: no pipes,
     /// redirects or globs. Mutually exclusive with `script`.
     #[serde(default)]
@@ -52,7 +57,7 @@ pub struct CliParams {
     /// Timeout in seconds (default 120, max 600). The process tree is killed on timeout.
     #[serde(default)]
     pub timeout_s: Option<u64>,
-    /// Max characters kept per stream (head and tail are kept). Default 20000.
+    /// Preview chars per stream, including clipping markers. MCP default 2000; raw evidence retained.
     #[serde(default)]
     pub max_output_chars: Option<usize>,
     /// Resolve and validate only; return the command line without running it.
@@ -84,6 +89,11 @@ pub struct CliResult {
     pub error: Option<String>,
     /// Always null: cli_run reports an outcome, it does not approve anything.
     pub approval: Option<bool>,
+    /// Persistent raw stdout/stderr, when called by the MCP server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_dir: Option<String>,
+    /// False if capture failed or exceeded the per-stream 16 MiB evidence limit.
+    pub capture_complete: bool,
 }
 
 impl CliResult {
@@ -105,6 +115,8 @@ impl CliResult {
             dry_run: false,
             error: Some(error.into()),
             approval: None,
+            evidence_dir: None,
+            capture_complete: true,
         }
     }
 }
@@ -124,6 +136,9 @@ const INLINE_FLAGS: &[&str] = &[
 
 /// Reject shapes that are a shell string in disguise. Returns a message telling the caller what to use.
 pub fn validate(p: &CliParams) -> Result<(), String> {
+    if p.batch.is_some() {
+        return Err("batch requests must use the MCP cli_run dispatcher".into());
+    }
     match (&p.program, &p.script) {
         (Some(_), Some(_)) => return Err("give either `program` or `script`, not both".into()),
         (None, None) => return Err("give `program` (+ `args`) or `script` {language, code}".into()),
@@ -236,14 +251,26 @@ pub fn clip(s: &str, max: usize) -> (String, bool) {
     if n <= max {
         return (s.to_string(), false);
     }
-    let head = max * 2 / 3;
-    let tail = max - head;
+    const MARKER: &str = "\n…[output elided]…\n";
+    let marker_len = MARKER.chars().count();
+    if max <= marker_len {
+        return (s.chars().take(max).collect(), true);
+    }
+    let kept = max - marker_len;
+    let head = kept * 2 / 3;
+    let tail = kept - head;
     let h: String = s.chars().take(head).collect();
     let t: String = s.chars().skip(n - tail).collect();
-    (format!("{h}\n…[{} chars elided]…\n{t}", n - max), true)
+    (format!("{h}{MARKER}{t}"), true)
 }
 
 pub async fn run(p: CliParams) -> CliResult {
+    run_captured(p, None).await
+}
+
+/// Execute once, preserving bounded raw output before returning previews.
+/// Evidence must be permanent caller-owned storage; existing files are never overwritten.
+pub async fn run_captured(p: CliParams, evidence_dir: Option<&Path>) -> CliResult {
     let t0 = Instant::now();
     if let Err(e) = validate(&p) {
         return CliResult::failed(e);
@@ -254,6 +281,26 @@ pub async fn run(p: CliParams) -> CliResult {
         .clamp(200, 400_000);
     let timeout = Duration::from_secs(p.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S).min(MAX_TIMEOUT_S));
     let cwd = p.cwd.clone().map(PathBuf::from);
+    let capture_paths = if let Some(dir) = evidence_dir {
+        if let Err(error) = std::fs::create_dir_all(dir) {
+            return CliResult::failed(format!("create output evidence: {error}"));
+        }
+        let mut paths = Vec::new();
+        for name in ["stdout.txt", "stderr.txt"] {
+            let path = dir.join(name);
+            if let Err(error) = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                return CliResult::failed(format!("reserve output evidence: {error}"));
+            }
+            paths.push(path);
+        }
+        Some(paths)
+    } else {
+        None
+    };
     if let Some(c) = &cwd
         && !c.is_dir()
     {
@@ -296,6 +343,7 @@ pub async fn run(p: CliParams) -> CliResult {
     res.display = Some(display);
     res.cwd = cwd.as_ref().map(|c| c.display().to_string());
     res.dry_run = p.dry_run;
+    res.evidence_dir = evidence_dir.map(|p| p.display().to_string());
     if p.dry_run {
         res.ok = true;
         return res;
@@ -335,16 +383,14 @@ pub async fn run(p: CliParams) -> CliResult {
     }
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
-    let out_task = tokio::spawn(async move {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b).await;
-        b
-    });
-    let err_task = tokio::spawn(async move {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b).await;
-        b
-    });
+    let out_path = capture_paths.as_ref().map(|p| p[0].clone());
+    let err_path = capture_paths.as_ref().map(|p| p[1].clone());
+    let mut out_task = CaptureTask(tokio::spawn(async move {
+        capture_stream(&mut so, out_path, max).await
+    }));
+    let mut err_task = CaptureTask(tokio::spawn(async move {
+        capture_stream(&mut se, err_path, max).await
+    }));
     let waited = tokio::time::timeout(timeout, child.wait()).await;
     match waited {
         Ok(Ok(status)) => res.exit_code = status.code(),
@@ -358,26 +404,98 @@ pub async fn run(p: CliParams) -> CliResult {
             ));
         }
     }
-    let grab = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
-    let so_s = grab(
-        tokio::time::timeout(Duration::from_secs(2), out_task)
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default(),
-    );
-    let se_s = grab(
-        tokio::time::timeout(Duration::from_secs(2), err_task)
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default(),
-    );
+    let (so_s, out_complete) = collect_capture(&mut out_task.0).await;
+    let (se_s, err_complete) = collect_capture(&mut err_task.0).await;
+    res.capture_complete = out_complete && err_complete;
+    if !res.capture_complete {
+        let detail = "output capture incomplete (read/write failure, inherited pipe timeout, or 16 MiB stream limit); inspect retained evidence; do not rerun a mutation to recover output";
+        res.error = Some(match res.error {
+            Some(error) => format!("{error}; {detail}"),
+            None => detail.into(),
+        });
+    }
     (res.stdout, res.stdout_truncated) = clip(&so_s, max);
     (res.stderr, res.stderr_truncated) = clip(&se_s, max);
     res.ok = res.error.is_none();
     res.duration_ms = t0.elapsed().as_millis() as u64;
     res
+}
+
+struct CaptureTask(tokio::task::JoinHandle<(String, bool)>);
+
+impl Drop for CaptureTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn collect_capture(task: &mut tokio::task::JoinHandle<(String, bool)>) -> (String, bool) {
+    match tokio::time::timeout(Duration::from_secs(2), &mut *task).await {
+        Ok(Ok(result)) => result,
+        _ => {
+            task.abort();
+            (String::new(), false)
+        }
+    }
+}
+
+async fn capture_stream(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    path: Option<PathBuf>,
+    preview: usize,
+) -> (String, bool) {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let mut file = match path {
+        Some(path) => match tokio::fs::OpenOptions::new().write(true).open(path).await {
+            Ok(file) => Some(file),
+            Err(_) => return (String::new(), false),
+        },
+        None => None,
+    };
+    let keep = preview.saturating_mul(4).min(1_600_000);
+    let mut head = Vec::new();
+    let mut tail = std::collections::VecDeque::new();
+    let mut buffer = [0_u8; 8192];
+    let mut total = 0_usize;
+    let mut complete = true;
+    loop {
+        let n = match reader.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => {
+                complete = false;
+                break;
+            }
+        };
+        let saved = n.min(LIMIT.saturating_sub(total));
+        if let Some(file) = &mut file
+            && file.write_all(&buffer[..saved]).await.is_err()
+        {
+            complete = false;
+        }
+        total = total.saturating_add(n);
+        if total > LIMIT {
+            complete = false;
+        }
+        let take = n.min(keep.saturating_sub(head.len()));
+        head.extend_from_slice(&buffer[..take]);
+        for &byte in &buffer[take..n] {
+            tail.push_back(byte);
+            if tail.len() > keep {
+                tail.pop_front();
+            }
+        }
+    }
+    if let Some(file) = &mut file
+        && file.flush().await.is_err()
+    {
+        complete = false;
+    }
+    if total > head.len() + tail.len() {
+        head.extend_from_slice(b"\n...[output elided; inspect evidence]...\n");
+    }
+    head.extend(tail);
+    (String::from_utf8_lossy(&head).into_owned(), complete)
 }
 
 async fn kill_tree(child: &mut tokio::process::Child) {
@@ -439,6 +557,58 @@ mod tests {
         let (c, t) = clip(&s, 60);
         assert!(t && c.starts_with("aaaa") && c.ends_with("bbbb") && c.contains("elided"));
         assert_eq!(clip("short", 60), ("short".to_string(), false));
+        for max in 0..80 {
+            assert!(clip(&"é".repeat(100), max).0.chars().count() <= max);
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_capture_is_bounded_persistent_and_does_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = CliParams {
+            max_output_chars: Some(200),
+            ..prog(
+                "python",
+                &[
+                    "-c",
+                    "import sys;sys.stdout.buffer.write(b'x'*(16*1024*1024+1))",
+                ],
+            )
+        };
+        let result = run_captured(params, Some(dir.path())).await;
+        assert!(!result.ok && !result.capture_complete);
+        assert!(
+            result
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("capture incomplete")
+        );
+        assert_eq!(
+            std::fs::metadata(dir.path().join("stdout.txt"))
+                .unwrap()
+                .len(),
+            16 * 1024 * 1024
+        );
+        assert!(result.stdout.chars().count() <= 200);
+        let before = std::fs::read(dir.path().join("stderr.txt")).unwrap();
+        let refused = run_captured(
+            prog("python", &["-c", "raise Exception('must not run')"]),
+            Some(dir.path()),
+        )
+        .await;
+        assert!(
+            !refused.ok
+                && refused
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("reserve output evidence")
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("stderr.txt")).unwrap(),
+            before
+        );
     }
 
     #[test]
