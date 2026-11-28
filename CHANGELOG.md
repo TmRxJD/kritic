@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add a deferred `cli_run.task` local evidence loop: Qwen proposes bounded reads
+  and searches, Kev selects typed actions, and Rust retains hashed evidence without
+  frontier callbacks between steps. Explicit corpus/budgets, persistent partial
+  results and fail-closed escalation; no shell, writes or automatic cloud fallback.
+- Keep the Hermes coordination capability probe reachable through the native
+  executor funnel without bypassing inner permission checks.
+
 - Add an opt-in native Hermes executor-only schema and pre-tool funnel, retaining
   runtime-origin identity and existing checks on nested calls. Expand router hook
   matching to all supported native events and log built-in tool identities.

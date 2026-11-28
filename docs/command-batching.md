@@ -1,5 +1,9 @@
 # Command batching and context budgets
 
+For a goal whose next reads depend on previous evidence, use the
+[local Qwen/Kev evidence loop](local-tool-loop.md). It owns the bounded local loop
+without a frontier call between reads. Batches below execute already known commands.
+
 For native-only execution and inner dispatch checks, see the
 [Code Mode funnel adapters](../integrations/code-mode/README.md).
 

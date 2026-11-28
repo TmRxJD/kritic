@@ -109,6 +109,12 @@ all-passing templates. Disabled irrelevant tools are expected.
 
 ## Filter noisy command output
 
+For dependent evidence gathering, give [the local tool loop](docs/local-tool-loop.md)
+a goal and explicit corpus through `cli_run.task`. Local Qwen/Kev own the bounded
+read/search loop and return hashed evidence for the coding agent to review. This
+optional path needs local models; ordinary deterministic critics and command
+batches remain available without a GPU.
+
 For agents doing many related commands, [batch them in one `cli_run` call](docs/command-batching.md)
 with a shared preview budget and persistent raw evidence. Code Mode must combine
 work and project results; wrapping each individual command does not reduce model turns.

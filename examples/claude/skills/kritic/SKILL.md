@@ -46,6 +46,17 @@ trimming, model calls or subscription-budget claims. See `docs/command-batching.
 
 ## Review workflow
 
+### Local tool orchestration is optional and separate from critic timing
+
+For dependent reads/searches, discover `cli_run` with `task={"schema":true}` once,
+then supply a precise evidence goal, absolute cwd and explicit file/directory corpus.
+Configured local Qwen proposes actions, Kev selects typed decisions and Rust runs
+the loop without frontier callbacks between reads. Review returned source hashes,
+locations and escalation reasons. This first executor is read-only: no shell,
+writes or arbitrary host MCP calls. Kev never generates coding output. See
+`docs/local-tool-loop.md`; use `cli_run.batch` for already known approved commands
+and native host Code Mode for other tools. Neither path grants new permissions.
+
 ### Optional worktree coordination is a separate companion
 
 Test.13 includes the `kev-tools` companion MCP server. Register its executable in

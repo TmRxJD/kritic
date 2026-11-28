@@ -2,6 +2,58 @@ use super::*;
 use crate::kev::{Answer, Decision};
 use std::sync::Mutex;
 
+#[tokio::test]
+async fn planner_uses_scheduled_openai_endpoint_and_typed_response() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        loop {
+            let mut chunk = [0; 4096];
+            let n = stream.read(&mut chunk).await.unwrap();
+            assert!(n > 0 && bytes.len() < 32768);
+            bytes.extend_from_slice(&chunk[..n]);
+            if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                if bytes.len() >= end + 4 + length {
+                    let body: Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
+                    assert!(headers.starts_with("post /v1/chat/completions http/1.1"));
+                    assert_eq!(body["reasoning_effort"], "none");
+                    assert_eq!(body["response_format"]["type"], "json_schema");
+                    assert_eq!(body["stream"], false);
+                    let response = json!({"choices":[{"message":{"content":"{\"action\":\"search\",\"literal\":\"target\"}"},"finish_reason":"stop"}]}).to_string();
+                    let wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response.len(),
+                        response
+                    );
+                    stream.write_all(wire.as_bytes()).await.unwrap();
+                    break;
+                }
+            }
+        }
+    });
+    let planner = HttpPlanner::new(&LocalModel {
+        url: format!("http://{address}"),
+        model: "qwen-test".into(),
+    })
+    .unwrap();
+    let action = planner
+        .propose(&json!({"goal":"find target"}))
+        .await
+        .unwrap();
+    assert!(matches!(action,Action::Search {literal} if literal=="target"));
+    server.await.unwrap();
+}
+
 struct MockPlanner(Mutex<std::collections::VecDeque<Result<Action, String>>>);
 impl Planner for MockPlanner {
     async fn propose(&self, _: &Value) -> Result<Action, String> {

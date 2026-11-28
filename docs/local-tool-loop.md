@@ -1,0 +1,58 @@
+# Local evidence orchestration
+
+Give Kritic a bounded evidence goal once. Local Qwen proposes reads/searches;
+Kev selects the next typed action; Rust executes it and repeats without a cloud
+model turn between steps. The frontier agent reviews the returned evidence and
+owns edits, tests and final decisions. Kev never generates code.
+
+Use the existing `cli_run` tool with `{"task":{"schema":true}}` to discover the
+deferred contract once. `task`, `batch` and single-command arguments are exclusive.
+
+```json
+{"task":{
+  "goal":"Find the implementation setting the default command preview budget",
+  "cwd":"/absolute/project",
+  "corpus":["src/server.rs"],
+  "local":{"url":"http://127.0.0.1:11440","model":"qwen3.5:9b-text-local"},
+  "budgets":{"steps":12,"timeout_s":120,"output_bytes":4000}
+}}
+```
+
+The explicit corpus is the only readable source. There is no implicit repository
+index. Symlink escapes, generated dependency/build directories, unsupported actions,
+repeated actions and exceeded budgets cause escalation. This first executor supports
+literal search and bounded line reads. It cannot call arbitrary host MCP tools,
+run a shell, write files or implement the requested change. Use command batches
+for known approved commands, and native host Code Mode for other available tools.
+
+Qwen must already be available through a numeric loopback HTTP OpenAI-compatible
+endpoint. Kev must be configured locally. There is no automatic model download,
+service startup or cloud fallback. Omit `local` only when the operator has created
+`KRITIC_HOME/tool_loop.json` (normally `~/.kritic/tool_loop.json`):
+
+```json
+{"version":1,"local":{"url":"http://127.0.0.1:11440","model":"qwen3.5:9b-text-local"}}
+```
+
+The example uses gpu-pipeline-router's scheduler-owning HTTP endpoint, not a
+private Ollama worker port. Keep the router's GPU placement and memory admission
+policy. A direct Ollama endpoint is an explicit operator deployment and must have
+its own resource controls; loopback validation alone does not establish scheduler
+ownership. Dedicated Kev and Qwen GPUs can remain active together.
+The runner uses `/v1/chat/completions` with a strict action response schema and
+reasoning disabled. The router's Ollama-compatible `/api/chat` is for vision;
+it is not the text-planning endpoint. Context allocation remains router policy.
+
+Defaults: 12 steps, 120 seconds, 256 files, 256,000 source bytes and 4,000 serialized
+evidence bytes. Bounds apply to the whole local job. Context and model responses
+also have fixed caps. The output budget covers evidence, not JSON status overhead.
+Every result retains a permanent evidence directory with request, proposed actions,
+control inputs, decisions and source/excerpt hashes. Interrupted partial runs are
+preserved. Inputs and traces can contain sensitive source; retention is not redaction.
+
+`evidence_gathered` means observed evidence was retained; it does not establish
+that the goal is satisfied or the source is correct. `escalated` includes the exact
+reason and partial evidence. Kev routing confidence is uncalibrated: the conservative
+0.85 probability/confidence gate is a routing policy, not a correctness probability.
+Independently check the returned locations and hashes before acting. No quota or
+general task performance saving is claimed from a narrow smoke test.

@@ -28,8 +28,9 @@ operator's responsibility; do not disable permission hooks to recover it.
 
 Use supported native host Code Mode. In the locally tested bundled client
 `0.171.0-alpha.13.2`, `[features] code_mode=true` plus `code_mode_only=true`
+and `code_mode_only_strict_3p_tools=true`
 reduced the offline mock-provider tool surface from direct command tools plus
-`exec`/`wait` to `exec`/`wait` and native control tools. These two switches are
+`exec`/`wait` to `exec`/`wait` and native control tools. These switches are
 reported by that client as **under development**; verify your own client before
 enabling them. Stable host execution flags alone do not force batching.
 

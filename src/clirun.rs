@@ -30,6 +30,10 @@ pub struct Script {
 
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 pub struct CliParams {
+    /// Local-model-owned read-only tool loop: a bounded goal, explicit corpus and budgets.
+    /// Use {"schema":true} for its deferred contract. Does not return each intermediate step to the frontier.
+    #[serde(default)]
+    pub task: Option<serde_json::Value>,
     /// Optional command batch. Use {"schema":true} for its deferred contract; otherwise
     /// {"commands":[{"id":"name","program":"rg","args":["pattern","src"]}]}.
     /// Batch execution is handled by the server; do not combine with a single command.
@@ -136,7 +140,7 @@ const INLINE_FLAGS: &[&str] = &[
 
 /// Reject shapes that are a shell string in disguise. Returns a message telling the caller what to use.
 pub fn validate(p: &CliParams) -> Result<(), String> {
-    if p.batch.is_some() {
+    if p.batch.is_some() || p.task.is_some() {
         return Err("batch requests must use the MCP cli_run dispatcher".into());
     }
     match (&p.program, &p.script) {
