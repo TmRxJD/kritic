@@ -25,10 +25,12 @@ use crate::ui::UiResult;
 use crate::vision::VisualResult;
 
 mod git_ci;
+mod token_critic;
 mod token_metrics;
 mod ui_review;
 mod workflows;
 
+use token_critic::TokenCriticParams;
 pub use token_metrics::{TokenMetrics, TokenParams};
 
 #[derive(Clone)]
@@ -2137,10 +2139,27 @@ impl Kritic {
         Ok(Json(r))
     }
 
-    /// Token and context metrics. Claude side (from the Claude Code transcript): per-session and
-    /// per-task input/output/cache tokens, context window occupancy and growth, compactions,
-    /// cache hit rate, output tokens/sec. Local side: Kev and vision token counts and speeds.
-    /// Plus how much context_trim was used.
+    /// Read-only project/session token critique. Periodic review is explicitly opt-in;
+    /// no model inference, edits or lifecycle actions are performed.
+    #[tool(name = "token_critic")]
+    pub async fn token_critic(
+        &self,
+        Parameters(p): Parameters<TokenCriticParams>,
+    ) -> Result<Json<Value>, String> {
+        if p.request.get("schema").and_then(Value::as_bool) == Some(true) {
+            return Ok(Json(crate::token_critic::schema()));
+        }
+        let request = serde_json::from_value(p.request)
+            .map_err(|e| format!("invalid token critic request: {e}"))?;
+        let cfg = self.kev.cfg.clone();
+        let report = tokio::task::spawn_blocking(move || crate::token_critic::run(&cfg, request))
+            .await
+            .map_err(|e| e.to_string())??;
+        audit(&self.kev.cfg, "token_critic", &report);
+        Ok(Json(report))
+    }
+
+    /// Legacy per-session context and local-model counters; missing accounting is not billing.
     #[tool(name = "token_metrics")]
     pub async fn token_metrics(
         &self,

@@ -67,6 +67,7 @@ scores, and a model opinion never removes a deterministic failure.
 | `route` | — | choice: local worker / haiku / sonnet / opus | suggestion only |
 | `context_trim` | budget, top-N | relevance per chunk | extractive only, no summaries |
 | `token_metrics` | from the Claude Code session transcript: per-session and per-task tokens, context size, peak and growth per call, compactions, cache hit rate, output tokens/s; local model usage | none | — |
+| `token_critic` | project/session/window usage critique for supported Codex/Claude logs; ranked recommendations, conditional savings scenarios and explicit coverage gaps; [usage](token-critic.md) | none | opt-in periodic review |
 | `status` | laya health, resolved paths, config file and errors, every calibrated gate, built-in spec lint, event-stream URL, ready states | none | — |
 | `spec_lint` | the full schema and lint rules for a decision spec (JSON or path), every error at once | none | — |
 | `policy_schema` | parses a game's schema definition (state byte layout, action heads and packing, thresholds), every error at once; with no input returns the format's JSON Schema | none | `ok` only |

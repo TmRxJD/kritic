@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add a deterministic token critic with project/session/window scoping, provider-
+  specific cache accounting, deduplicated response usage, ranked tool-efficiency
+  recommendations and explicit conditional savings scenarios. Retain normalized
+  reports and descriptive comparisons; never infer exact billing or verified savings.
+- Expose the critic through a compact deferred MCP schema and `kritic token-critic`
+  CLI, with opt-in periodic review during ongoing sessions and explicit coverage gaps.
+
 - Default hybrid Qwen planning to reasoning low / 2,048 tokens after exact-request
   replays improved on reasoning off / 512 tokens; individual effects were not isolated. Preserve planner inputs,
   HTTP requests and raw responses, and give terminal Kev checks the full selected

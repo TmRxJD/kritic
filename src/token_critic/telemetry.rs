@@ -204,8 +204,29 @@ fn text(value: &Value) -> String {
 fn number(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
 }
+fn valid_usage(value: &Value, source: &str) -> bool {
+    let required = ["input_tokens", "output_tokens"];
+    if required.iter().any(|key| value[*key].as_u64().is_none()) {
+        return false;
+    }
+    let optional = if source == "codex" {
+        ["cached_input_tokens", "cache_write_input_tokens"]
+    } else {
+        ["cache_read_input_tokens", "cache_creation_input_tokens"]
+    };
+    if optional
+        .iter()
+        .any(|key| value.get(*key).is_some_and(|v| v.as_u64().is_none()))
+    {
+        return false;
+    }
+    source != "codex" || number(value, "cached_input_tokens") <= number(value, "input_tokens")
+}
 fn hash(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 fn string(value: &Value, key: &str) -> Option<String> {
     value[key]
@@ -250,17 +271,16 @@ fn project_roots(base: &Path) -> BTreeSet<String> {
         .canonicalize()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
+        && main.join(".git").is_dir()
     {
-        if main.join(".git").is_dir() {
-            roots.insert(norm(&main));
-        }
+        roots.insert(norm(&main));
     }
     if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
         for entry in entries.flatten().take(4096) {
-            if let Ok(path) = std::fs::read_to_string(entry.path().join("gitdir")) {
-                if let Some(worktree) = Path::new(path.trim()).parent() {
-                    roots.insert(norm(worktree));
-                }
+            if let Ok(path) = std::fs::read_to_string(entry.path().join("gitdir"))
+                && let Some(worktree) = Path::new(path.trim()).parent()
+            {
+                roots.insert(norm(worktree));
             }
         }
     }
@@ -421,11 +441,10 @@ impl Parser {
                 frame.model = model;
             }
         }
-        if frame.source == "codex" {
-            if let Some(id) = string(payload, "thread_id").or_else(|| string(payload, "session_id"))
-            {
-                frame.session = id;
-            }
+        if frame.source == "codex"
+            && let Some(id) = string(payload, "thread_id").or_else(|| string(payload, "session_id"))
+        {
+            frame.session = id;
         }
         if !frame.source.is_empty() {
             let known = self
@@ -458,6 +477,10 @@ impl Parser {
         let mut kinds = Vec::new();
         if kind == "token_usage_record" && payload["usage"].is_object() {
             let usage = &payload["usage"];
+            if !valid_usage(usage, "codex") {
+                self.coverage.gap("Invalid or missing Codex input/output/cache counters were excluded; not counted as zero");
+                return;
+            }
             let id = string(payload, "response_id").unwrap_or_else(|| occurrence.clone());
             kinds.push(EventKind::Usage {
                 id,
@@ -474,7 +497,7 @@ impl Parser {
         } else if frame.source == "claude" && kind == "assistant" {
             let message = &value["message"];
             let usage = &message["usage"];
-            if usage.is_object() {
+            if usage.is_object() && valid_usage(usage, "claude") {
                 kinds.push(EventKind::Usage {
                     id: string(message, "id").unwrap_or_else(|| occurrence.clone()),
                     usage: Usage {
@@ -485,6 +508,8 @@ impl Parser {
                         reasoning: number(&usage["output_tokens_details"], "thinking_tokens"),
                     },
                 });
+            } else if usage.is_object() {
+                self.coverage.gap("Invalid or missing Claude input/output/cache counters were excluded; not counted as zero");
             }
         }
         if frame.source == "codex" && kind == "response_item" {
@@ -508,22 +533,22 @@ impl Parser {
                 _ => {}
             }
         }
-        if frame.source == "claude" {
-            if let Some(blocks) = value["message"]["content"].as_array() {
-                for (i, block) in blocks.iter().enumerate() {
-                    let fallback = format!("{occurrence}:{i}");
-                    if block["type"] == "tool_use" {
-                        kinds.push(self.tool(
-                            string(block, "id").unwrap_or(fallback),
-                            string(block, "name").unwrap_or_default(),
-                            &block["input"],
-                        ));
-                    } else if block["type"] == "tool_result" {
-                        kinds.push(EventKind::Output {
-                            id: string(block, "tool_use_id").unwrap_or(fallback),
-                            chars: text(&block["content"]).chars().count() as u64,
-                        });
-                    }
+        if frame.source == "claude"
+            && let Some(blocks) = value["message"]["content"].as_array()
+        {
+            for (i, block) in blocks.iter().enumerate() {
+                let fallback = format!("{occurrence}:{i}");
+                if block["type"] == "tool_use" {
+                    kinds.push(self.tool(
+                        string(block, "id").unwrap_or(fallback),
+                        string(block, "name").unwrap_or_default(),
+                        &block["input"],
+                    ));
+                } else if block["type"] == "tool_result" {
+                    kinds.push(EventKind::Output {
+                        id: string(block, "tool_use_id").unwrap_or(fallback),
+                        chars: text(&block["content"]).chars().count() as u64,
+                    });
                 }
             }
         }
@@ -851,8 +876,8 @@ fn collect_at(request: &Request, end: DateTime<Utc>) -> Result<Value, String> {
     });
     let mut usage: BTreeMap<(String, String, String, String), UsageRecord> = BTreeMap::new();
     let mut tools = BTreeMap::new();
-    let mut outputs: BTreeMap<(String, String, String, String), (Identity, u64, Reference)> =
-        BTreeMap::new();
+    type OutputRecords = BTreeMap<(String, String, String, String), (Identity, u64, Reference)>;
+    let mut outputs = OutputRecords::new();
     let mut schemas = BTreeSet::new();
     let mut buckets = BTreeMap::new();
     let mut last_activity: Option<DateTime<Utc>> = None;
@@ -907,12 +932,13 @@ fn collect_at(request: &Request, end: DateTime<Utc>) -> Result<Value, String> {
                     .or_insert((event.identity, 0, event.reference));
                 entry.1 = entry.1.max(chars);
             }
-            EventKind::Schema(chars) if inside => {
-                if schemas.insert((event.reference.path.clone(), event.reference.offset)) {
-                    let b = bucket(&mut buckets, &event.identity);
-                    b.metrics.schema_chars += chars;
-                    reference(b, event.reference);
-                }
+            EventKind::Schema(chars)
+                if inside
+                    && schemas.insert((event.reference.path.clone(), event.reference.offset)) =>
+            {
+                let b = bucket(&mut buckets, &event.identity);
+                b.metrics.schema_chars += chars;
+                reference(b, event.reference);
             }
             _ => {}
         }

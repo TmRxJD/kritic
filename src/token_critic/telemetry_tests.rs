@@ -80,6 +80,33 @@ fn missing_response_identity_preserves_distinct_equal_usage_occurrences() {
 }
 
 #[test]
+fn missing_or_inconsistent_counters_are_not_zero_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let path = write(
+        root.path(),
+        "invalid.jsonl",
+        &[
+            meta(root.path(), "thread"),
+            codex(Some("missing"), 1, json!({"output_tokens":5})),
+            codex(
+                Some("bad_cache"),
+                1,
+                json!({"input_tokens":10,"cached_input_tokens":20,"output_tokens":5}),
+            ),
+        ],
+    );
+    let report = collect_at(&request(root.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 0);
+    assert!(
+        report["coverage"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap.as_str().unwrap_or("").contains("not counted as zero"))
+    );
+}
+
+#[test]
 fn claude_stream_updates_merge_usage_but_count_distinct_tool_blocks() {
     let root = tempfile::tempdir().unwrap();
     let mut initial = claude(
@@ -219,14 +246,14 @@ fn project_scope_is_exact_and_children_inherit_the_actual_parent() {
         "child.jsonl",
         &[
             json!({"type":"session_meta","timestamp":time(100),"payload":{"id":"thread","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}),
-            codex(Some("child-response"), 1, json!({"input_tokens":20})),
+            codex(Some("child-response"), 1, json!({"input_tokens":20,"output_tokens":0})),
         ],
     );
     let excluded = write(
         root.path(),
         "other.jsonl",
         &[meta(&other, "unrelated"), {
-            let mut row = codex(Some("other-response"), 1, json!({"input_tokens":9000}));
+            let mut row = codex(Some("other-response"), 1, json!({"input_tokens":9000,"output_tokens":0}));
             row["payload"]["thread_id"] = json!("unrelated");
             row
         }],
@@ -261,7 +288,7 @@ fn registered_git_worktree_matches_without_path_name_guessing() {
         "tree.jsonl",
         &[
             meta(&tree, "thread"),
-            codex(Some("worktree"), 1, json!({"input_tokens":42})),
+            codex(Some("worktree"), 1, json!({"input_tokens":42,"output_tokens":0})),
         ],
     );
     let report = collect_at(&request(&main, &[path]), now()).unwrap();
@@ -311,7 +338,7 @@ fn byte_file_and_partial_line_limits_remain_explicit() {
         &[
             meta(root.path(), "thread"),
             json!({"ignored":"x".repeat(10_000)}),
-            codex(Some("recent"), 1, json!({"input_tokens":3})),
+            codex(Some("recent"), 1, json!({"input_tokens":3,"output_tokens":0})),
         ],
     );
     let mut r = request(root.path(), std::slice::from_ref(&path));
@@ -325,7 +352,7 @@ fn byte_file_and_partial_line_limits_remain_explicit() {
         "second.jsonl",
         &[
             meta(root.path(), "thread"),
-            codex(Some("second"), 1, json!({"input_tokens":500})),
+            codex(Some("second"), 1, json!({"input_tokens":500,"output_tokens":0})),
         ],
     );
     r.transcripts.push(second.to_string_lossy().into_owned());

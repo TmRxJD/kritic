@@ -58,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Cmd::Prompt(a)) => exit_on(kritic::cli::prompt::run(a).await),
         Some(Cmd::Staleness(a)) => exit_on(kritic::cli::staleness::run(a)),
         Some(Cmd::Timeline(a)) => exit_on(kritic::cli::timeline::run(a).await),
+        Some(Cmd::TokenCritic(a)) => exit_on(kritic::cli::token_critic::run(a)),
         Some(Cmd::Repository(a)) => match kritic::cli::repository::run(a) {
             Ok(true) => std::process::exit(0),
             Ok(false) => std::process::exit(1),

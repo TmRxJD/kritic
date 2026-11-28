@@ -267,6 +267,13 @@ fn guide(tool: &str) -> Result<Guide, String> {
             "tools.md",
             "Provide a supported transcript/session only when token measurements are needed. Unavailable accounting is not zero usage or exact billing; avoid exporting private transcripts.",
         ),
+        "token_critic" => (
+            None,
+            None,
+            false,
+            "token-critic.md",
+            "No GPU, API key or project manifest is required. Supply base_dir and an optional session/window filter; the collector discovers supported local Codex/Claude logs. Use explicit transcript paths for another log location. Verify coverage: absent logs, model identities and unsupported Hermes accounting remain unknown. Periodic use requires explicit user enrollment and a host scheduler; registering the tool does not start monitoring.",
+        ),
         "route" | "context_trim" | "locate" => (
             Some("context"),
             None,

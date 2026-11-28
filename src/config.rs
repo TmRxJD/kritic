@@ -259,6 +259,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "workflow_run",
     "spec_lint",
     "token_metrics",
+    "token_critic",
     "route",
     "context_trim",
     "locate",

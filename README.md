@@ -109,6 +109,10 @@ all-passing templates. Disabled irrelevant tools are expected.
 
 ## Filter noisy command output
 
+The [token critic](docs/token-critic.md) evaluates observed session usage, costly
+tool patterns and conditional savings opportunities without a model. Run it once
+or explicitly enroll a recurring read-only audit; it never changes agents itself.
+
 For dependent evidence gathering, give [the local tool loop](docs/local-tool-loop.md)
 a goal and explicit corpus through `cli_run.task`. Local Qwen/Kev own the bounded
 read/search loop and return hashed evidence for the coding agent to review. This
