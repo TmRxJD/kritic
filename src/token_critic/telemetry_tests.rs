@@ -88,6 +88,7 @@ fn missing_or_inconsistent_counters_are_not_zero_usage() {
         &[
             meta(root.path(), "thread"),
             codex(Some("missing"), 1, json!({"output_tokens":5})),
+            codex(Some("null-usage"), 1, Value::Null),
             codex(
                 Some("bad_cache"),
                 1,
@@ -246,14 +247,22 @@ fn project_scope_is_exact_and_children_inherit_the_actual_parent() {
         "child.jsonl",
         &[
             json!({"type":"session_meta","timestamp":time(100),"payload":{"id":"thread","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}),
-            codex(Some("child-response"), 1, json!({"input_tokens":20,"output_tokens":0})),
+            codex(
+                Some("child-response"),
+                1,
+                json!({"input_tokens":20,"output_tokens":0}),
+            ),
         ],
     );
     let excluded = write(
         root.path(),
         "other.jsonl",
         &[meta(&other, "unrelated"), {
-            let mut row = codex(Some("other-response"), 1, json!({"input_tokens":9000,"output_tokens":0}));
+            let mut row = codex(
+                Some("other-response"),
+                1,
+                json!({"input_tokens":9000,"output_tokens":0}),
+            );
             row["payload"]["thread_id"] = json!("unrelated");
             row
         }],
@@ -288,7 +297,11 @@ fn registered_git_worktree_matches_without_path_name_guessing() {
         "tree.jsonl",
         &[
             meta(&tree, "thread"),
-            codex(Some("worktree"), 1, json!({"input_tokens":42,"output_tokens":0})),
+            codex(
+                Some("worktree"),
+                1,
+                json!({"input_tokens":42,"output_tokens":0}),
+            ),
         ],
     );
     let report = collect_at(&request(&main, &[path]), now()).unwrap();
@@ -338,7 +351,11 @@ fn byte_file_and_partial_line_limits_remain_explicit() {
         &[
             meta(root.path(), "thread"),
             json!({"ignored":"x".repeat(10_000)}),
-            codex(Some("recent"), 1, json!({"input_tokens":3,"output_tokens":0})),
+            codex(
+                Some("recent"),
+                1,
+                json!({"input_tokens":3,"output_tokens":0}),
+            ),
         ],
     );
     let mut r = request(root.path(), std::slice::from_ref(&path));
@@ -352,7 +369,11 @@ fn byte_file_and_partial_line_limits_remain_explicit() {
         "second.jsonl",
         &[
             meta(root.path(), "thread"),
-            codex(Some("second"), 1, json!({"input_tokens":500,"output_tokens":0})),
+            codex(
+                Some("second"),
+                1,
+                json!({"input_tokens":500,"output_tokens":0}),
+            ),
         ],
     );
     r.transcripts.push(second.to_string_lossy().into_owned());
@@ -391,4 +412,238 @@ fn unsupported_hermes_coverage_is_unknown_and_zero_budgets_are_rejected() {
     );
     r.max_bytes = 0;
     assert!(collect_at(&r, now()).is_err());
+}
+
+fn modified(path: &Path, minutes: i64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(
+        std::fs::FileTimes::new().set_modified(std::time::SystemTime::from(
+            now() - Duration::minutes(minutes),
+        )),
+    )
+    .unwrap();
+}
+
+fn native_rows(project: &Path, id: &str, input: u64) -> Vec<Value> {
+    let mut response = codex(Some(id), 1, json!({"input_tokens":input,"output_tokens":0}));
+    response["payload"]["thread_id"] = json!(id);
+    vec![meta(project, id), response]
+}
+
+#[test]
+fn automatic_discovery_skips_inactive_bodies_but_keeps_active_old_created_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let logs = root.path().join("logs");
+    let archived = write(
+        &logs,
+        "old.jsonl",
+        &[
+            meta(&project, "old"),
+            json!({"archive":"x".repeat(1_000_000)}),
+        ],
+    );
+    modified(&archived, 100);
+    // Directory/session creation time is irrelevant; the append's last-write time is current.
+    let active = write(
+        &logs,
+        "2020/01/01/old-created-session.jsonl",
+        &native_rows(&project, "active", 11),
+    );
+    modified(&active, 1);
+    let r = request(&project, &[]);
+    let report = collect_from_roots(&r, now(), Some(&[logs])).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 11);
+    assert_eq!(report["coverage"]["files"], 1);
+    assert_eq!(
+        report["coverage"]["discovery"]["inactive_bodies_skipped"],
+        1
+    );
+    assert!(report["coverage"]["bytes"].as_u64().unwrap() < 10_000);
+    assert!(
+        report["coverage"]["gaps"]
+            .to_string()
+            .contains("append-only logs")
+    );
+}
+
+#[test]
+fn verified_project_metadata_gets_body_budget_before_newer_unrelated_logs() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let unrelated = root.path().join("unrelated");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&unrelated).unwrap();
+    let logs = root.path().join("logs");
+    for i in 0..5 {
+        let p = write(
+            &logs,
+            &format!("other-{i}.jsonl"),
+            &native_rows(&unrelated, &format!("other-{i}"), 1000),
+        );
+        modified(&p, 1);
+    }
+    let target = write(&logs, "target.jsonl", &native_rows(&project, "target", 7));
+    modified(&target, 20);
+    let mut r = request(&project, &[]);
+    r.max_files = 1;
+    let report = collect_from_roots(&r, now(), Some(&[logs])).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 7);
+    assert_eq!(
+        report["coverage"]["discovery"]["prioritized_project_files"],
+        1
+    );
+    assert!(
+        report["coverage"]["gaps"]
+            .to_string()
+            .contains("file budget")
+    );
+}
+
+#[test]
+fn active_unknown_and_mixed_scope_logs_are_retained_instead_of_name_filtered() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let other = root.path().join("other");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let logs = root.path().join("directory-that-does-not-name-the-project");
+    let mut rows = vec![json!({"padding":"x".repeat(40_000)})];
+    rows.extend(native_rows(&project, "hidden-project", 13));
+    rows.push(json!({"padding":"y".repeat(40_000)}));
+    let unknown = write(&logs, "unknown.jsonl", &rows);
+    modified(&unknown, 2);
+    let outside = write(
+        &logs,
+        "newer-other.jsonl",
+        &native_rows(&other, "outside", 999),
+    );
+    modified(&outside, 1);
+    let mut r = request(&project, &[]);
+    r.max_files = 1;
+    let report = collect_from_roots(&r, now(), Some(std::slice::from_ref(&logs))).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 13);
+    assert!(
+        report["coverage"]["discovery"]["mixed_or_unknown_files"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    r.max_files = 4;
+    let mut mixed = native_rows(&other, "mixed", 1000);
+    mixed.push(json!({"type":"turn_context","timestamp":time(2),"payload":{"cwd":project}}));
+    let mut response = codex(
+        Some("moved"),
+        1,
+        json!({"input_tokens":9,"output_tokens":0}),
+    );
+    response["payload"]["thread_id"] = json!("mixed");
+    mixed.push(response);
+    let p = write(&logs, "mixed.jsonl", &mixed);
+    modified(&p, 1);
+    let report = collect_from_roots(&r, now(), Some(&[logs])).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 22);
+}
+
+#[test]
+fn inactive_parent_metadata_preserves_child_scope_without_charging_parent_probe_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let logs = root.path().join("logs");
+    let mut parent_rows = native_rows(&project, "parent", 500);
+    parent_rows.push(json!({"archive":"x".repeat(1_000_000)}));
+    let parent = write(&logs, "parent.jsonl", &parent_rows);
+    modified(&parent, 100);
+    let mut response = codex(
+        Some("child-response"),
+        1,
+        json!({"input_tokens":20,"output_tokens":0}),
+    );
+    response["payload"]["thread_id"] = json!("child");
+    let child = write(
+        &logs,
+        "child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":time(100),"payload":{"id":"child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}),
+            response,
+        ],
+    );
+    modified(&child, 1);
+    let mut r = request(&project, &[]);
+    r.session_ids = vec!["parent".into()];
+    let report = collect_from_roots(&r, now(), Some(&[logs])).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 20);
+    assert_eq!(report["coverage"]["files"], 1);
+    assert_eq!(report["coverage"]["discovery"]["metadata_files"], 2);
+    assert!(report["coverage"]["bytes"].as_u64().unwrap() < 40_000);
+}
+
+#[test]
+fn explicit_transcripts_ignore_last_write_filter_and_metadata_budgets_remain_bounded() {
+    let root = tempfile::tempdir().unwrap();
+    let logs = root.path().join("logs");
+    let old = write(&logs, "old.jsonl", &native_rows(root.path(), "old", 3));
+    modified(&old, 100);
+    let explicit = collect_at(&request(root.path(), &[old]), now()).unwrap();
+    assert_eq!(explicit["totals"]["input_tokens"], 3);
+    assert!(explicit["coverage"].get("discovery").is_none());
+    for i in 0..3 {
+        let p = write(
+            &logs,
+            &format!("recent-{i}.jsonl"),
+            &native_rows(root.path(), &format!("id-{i}"), 5),
+        );
+        modified(&p, 1);
+    }
+    let mut r = request(root.path(), &[]);
+    r.max_bytes = 512;
+    let report = collect_from_roots(&r, now(), Some(&[logs])).unwrap();
+    assert!(report["coverage"]["bytes"].as_u64().unwrap() <= 512);
+    assert!(
+        report["coverage"]["gaps"]
+            .to_string()
+            .contains("Metadata probe budget")
+    );
+}
+
+#[test]
+fn configurable_native_roots_do_not_require_environment_mutation() {
+    let home = Path::new("home");
+    assert_eq!(
+        configured_roots(home, None, None),
+        vec![home.join(".codex/sessions"), home.join(".claude/projects")]
+    );
+    assert_eq!(
+        configured_roots(
+            home,
+            Some(PathBuf::from("custom-codex")),
+            Some(PathBuf::from("custom-claude"))
+        ),
+        vec![
+            PathBuf::from("custom-codex/sessions"),
+            PathBuf::from("custom-claude/projects")
+        ]
+    );
+}
+
+#[test]
+fn native_null_usage_alone_is_reported_as_missing_coverage() {
+    let root = tempfile::tempdir().unwrap();
+    let path = write(
+        root.path(),
+        "null-only.jsonl",
+        &[
+            meta(root.path(), "thread"),
+            codex(Some("null"), 1, Value::Null),
+        ],
+    );
+    let report = collect_at(&request(root.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 0);
+    assert!(
+        report["coverage"]["gaps"]
+            .to_string()
+            .contains("Invalid or missing Codex")
+    );
 }
