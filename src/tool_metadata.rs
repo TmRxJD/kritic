@@ -106,6 +106,9 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
         "token_metrics" => {
             "Measure supported transcript/context and local-model usage. Missing or estimated accounting is not exact billing."
         }
+        "token_critic" => {
+            "Read-only session usage critique and conditional savings scenarios; no model. request={schema:true} gives its contract. Periodic use is opt-in; missing telemetry is not zero or billing."
+        }
         "route" => {
             "Optional typed Codex model-tier advice. Low confidence or errors keep the standard tier; never override user routing."
         }

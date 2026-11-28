@@ -42,6 +42,7 @@ pub mod server;
 pub mod setup_guidance;
 pub mod spec;
 pub mod staleness;
+pub mod token_critic;
 pub mod tool_loop;
 mod tool_metadata;
 pub mod tools;

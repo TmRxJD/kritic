@@ -46,6 +46,18 @@ trimming, model calls or subscription-budget claims. See `docs/command-batching.
 
 ## Review workflow
 
+### Optional periodic token critic
+
+An explicit user request can enroll `token_critic` for read-only periodic review
+during ongoing work. This is a narrow timing exception; other critics remain
+end-of-task. Discover `request={"schema":true}` once, then supply the real project,
+session and time window. No model or GPU is needed. Inspect coverage, provider
+accounting and evidence before acting on ranked recommendations. Savings scenarios
+are conditional, non-additive and never exact subscription billing; changed totals
+alone do not prove verified savings. Use a host scheduler only when requested.
+Do not interrupt agents, edit their worktrees, alter settings or restart sessions.
+See `docs/token-critic.md`. Registering the tool does not start a monitor.
+
 ### Local tool orchestration is optional and separate from critic timing
 
 For dependent reads/searches, discover `cli_run` with `task={"schema":true}` once,

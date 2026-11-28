@@ -15,6 +15,7 @@ pub mod session;
 pub mod setup;
 pub mod staleness;
 pub mod timeline;
+pub mod token_critic;
 pub mod ui;
 
 use clap::{Args, Parser, Subcommand};
@@ -68,6 +69,8 @@ pub enum Cmd {
     Staleness(staleness::StalenessArgs),
     /// Compare video frames and correlate synchronized performance evidence.
     Timeline(timeline::TimelineArgs),
+    /// Review session token usage and optimization candidates without a model.
+    TokenCritic(token_critic::TokenCriticArgs),
 }
 
 #[derive(Args, Debug)]

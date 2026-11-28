@@ -111,6 +111,7 @@ documentation when a tool supports an explicit path override. Install only relev
 | `trajectory_diagnose` | Supply the matching schema and recorded trajectories or inline state arrays. Verify reported patterns against representative runs and the game's success criteria. |
 | `spec_lint` | Matching bundled specs. Fix genuine schema/spec defects with regressions; do not relax gates or invent calibration. |
 | `token_metrics` | A supported session/transcript if available. Missing accounting is unavailable, not zero or precise billing. Keep private transcripts private. |
+| `token_critic` | Discover `request={"schema":true}`, then provide the actual `base_dir`, optional session/transcript paths and time window. No model, GPU or project manifest is required. Missing native accounting stays unknown. Periodic reviews require explicit user enrollment and a host scheduler; inspect coverage and conditional savings before acting. See `docs/token-critic.md`. |
 | `route`, `context_trim`, `locate` | Optional `capabilities.context=true`, selected reviewer and explicit text/query. Preserve agent-routing policy; never silently index a workspace. |
 | `map_eval` | Optional `capabilities.domain_maps=true`; supported Beat Saber map content/path and metadata. Not a general game-map checker. Skip for unrelated formats. |
 
