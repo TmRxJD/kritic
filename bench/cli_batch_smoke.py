@@ -31,7 +31,8 @@ def main():
     log = (root/'server-stderr.log').open('w', encoding='utf8')
     # Explicit candidate executable, no shell; the process belongs only to this smoke.
     # Local developer-selected candidate, not remote input; argv is never passed to a shell.
-    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+    # Requires Python 3.11+, as used by project CI; this is not a Python 3.5 compatibility target.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args, python.lang.compatibility.python36.python36-compatibility-Popen2
     child = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                              text=True, encoding='utf8', env=env, creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))  # nosec B603
     def receive():
