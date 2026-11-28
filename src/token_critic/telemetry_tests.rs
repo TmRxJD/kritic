@@ -1,0 +1,367 @@
+use super::*;
+use std::io::Write;
+
+fn now() -> DateTime<Utc> {
+    "2026-11-28T20:00:00Z".parse().unwrap()
+}
+fn time(minutes: i64) -> String {
+    (now() - Duration::minutes(minutes)).to_rfc3339()
+}
+fn write(root: &Path, name: &str, rows: &[Value]) -> PathBuf {
+    let path = root.join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let mut file = File::create(&path).unwrap();
+    for row in rows {
+        writeln!(file, "{row}").unwrap();
+    }
+    path
+}
+fn request(root: &Path, paths: &[PathBuf]) -> Request {
+    Request {
+        base_dir: root.to_string_lossy().into_owned(),
+        transcripts: paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        ..Request::default()
+    }
+}
+fn meta(root: &Path, id: &str) -> Value {
+    json!({"type":"session_meta","timestamp":time(100),"payload":{"id":id,"cwd":root}})
+}
+fn codex(id: Option<&str>, minutes: i64, usage: Value) -> Value {
+    json!({"type":"token_usage_record","timestamp":time(minutes),"payload":{"thread_id":"thread","response_id":id,"usage":usage,
+        "turn_token_usage":{"input_tokens":9999999},"thread_token_usage":{"input_tokens":99999999}}})
+}
+fn claude(id: &str, minutes: i64, usage: Value) -> Value {
+    json!({"type":"assistant","timestamp":time(minutes),"sessionId":"claude-session","message":{"id":id,"model":"claude-test","usage":usage,"content":[]}})
+}
+
+#[test]
+fn codex_response_identity_dedupes_native_and_ignores_overlapping_cumulative_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let usage = json!({"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":10,"output_tokens":20,"reasoning_output_tokens":5});
+    let response = codex(Some("response"), 1, usage.clone());
+    let path = write(
+        root.path(),
+        "codex.jsonl",
+        &[
+            meta(root.path(), "thread"),
+            json!({"type":"turn_context","timestamp":time(20),"payload":{"model":"gpt-test"}}),
+            response.clone(),
+            response,
+            json!({"type":"event_msg","timestamp":time(1),"payload":{"type":"token_count","info":{"last_token_usage":usage,"total_token_usage":{"input_tokens":9999999}}}}),
+        ],
+    );
+    let report = collect_at(&request(root.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 1);
+    assert_eq!(report["totals"]["input_tokens"], 100);
+    assert_eq!(report["totals"]["uncached_input_tokens"], 60);
+    assert_eq!(report["totals"]["cache_write_tokens"], 10);
+    assert_eq!(report["totals"]["output_tokens"], 20);
+    assert_eq!(report["totals"]["reasoning_output_tokens"], 5);
+    assert_eq!(report["sessions"][0]["model"], "gpt-test");
+}
+
+#[test]
+fn missing_response_identity_preserves_distinct_equal_usage_occurrences() {
+    let root = tempfile::tempdir().unwrap();
+    let event = codex(None, 1, json!({"input_tokens":30,"output_tokens":4}));
+    let path = write(
+        root.path(),
+        "missing.jsonl",
+        &[meta(root.path(), "thread"), event.clone(), event],
+    );
+    let report = collect_at(&request(root.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 2);
+    assert_eq!(report["totals"]["input_tokens"], 60);
+}
+
+#[test]
+fn claude_stream_updates_merge_usage_but_count_distinct_tool_blocks() {
+    let root = tempfile::tempdir().unwrap();
+    let mut initial = claude(
+        "message",
+        2,
+        json!({"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":5,"output_tokens":2}),
+    );
+    initial["cwd"] = json!(root.path());
+    initial["isSidechain"] = json!(true);
+    initial["agentId"] = json!("worker");
+    initial["message"]["content"] =
+        json!([{"type":"tool_use","id":"call-a","name":"read_file","input":{"path":"a.rs"}}]);
+    let mut update = initial.clone();
+    update["timestamp"] = json!(time(1));
+    update["message"]["usage"]["output_tokens"] = json!(12);
+    update["message"]["usage"]["output_tokens_details"] = json!({"thinking_tokens":4});
+    update["message"]["content"] = json!([{"type":"tool_use","id":"call-a","name":"read_file","input":{"path":"a.rs"}},
+        {"type":"tool_use","id":"call-b","name":"read_file","input":{"path":"a.rs"}}]);
+    let output = json!({"type":"user","timestamp":time(1),"sessionId":"claude-session","agentId":"worker","message":{"content":[{"type":"tool_result","tool_use_id":"call-a","content":"secret-tool-result"}]}});
+    let path = write(
+        root.path(),
+        "claude.jsonl",
+        &[initial, update.clone(), update, output],
+    );
+    let report = collect_at(&request(root.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 1);
+    assert_eq!(report["totals"]["input_tokens"], 35);
+    assert_eq!(report["totals"]["uncached_input_tokens"], 15);
+    assert_eq!(report["totals"]["output_tokens"], 12);
+    assert_eq!(report["totals"]["reasoning_output_tokens"], 4);
+    assert_eq!(report["totals"]["tool_calls"], 2);
+    assert_eq!(report["totals"]["repeated_inputs"], 1);
+    assert_eq!(report["totals"]["tool_output_chars"], 18);
+    assert_eq!(report["sessions"][0]["agent"], "worker");
+    assert!(!report.to_string().contains("secret-tool-result"));
+}
+
+#[test]
+fn actual_timestamps_filter_window_and_streaming_deltas_do_not_recharge_baseline() {
+    let root = tempfile::tempdir().unwrap();
+    let mut old = claude(
+        "spanning",
+        60,
+        json!({"input_tokens":10,"cache_read_input_tokens":20,"output_tokens":2}),
+    );
+    old["cwd"] = json!(root.path());
+    let updated = claude(
+        "spanning",
+        1,
+        json!({"input_tokens":10,"cache_read_input_tokens":20,"output_tokens":8,"output_tokens_details":{"thinking_tokens":3}}),
+    );
+    let outside = claude("old", 51, json!({"input_tokens":1000,"output_tokens":10}));
+    let future = claude(
+        "future",
+        -1,
+        json!({"input_tokens":2000,"output_tokens":10}),
+    );
+    let path = write(
+        root.path(),
+        "window.jsonl",
+        &[old, updated, outside, future],
+    );
+    let report = collect_at(&request(root.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 1);
+    assert_eq!(report["totals"]["input_tokens"], 0);
+    assert_eq!(report["totals"]["output_tokens"], 6);
+    assert_eq!(report["totals"]["reasoning_output_tokens"], 3);
+    assert_eq!(report["totals"]["context_peak"], 30);
+    assert_eq!(report["last_activity"], time(1));
+}
+
+#[test]
+fn copied_claude_messages_dedupe_across_transcript_agents_but_missing_ids_do_not() {
+    let root = tempfile::tempdir().unwrap();
+    let mut row = claude(
+        "provider-message",
+        1,
+        json!({"input_tokens":12,"output_tokens":3}),
+    );
+    row["cwd"] = json!(root.path());
+    let mut copy = row.clone();
+    copy["agentId"] = json!("another-agent");
+    copy["sessionId"] = json!("copied-session");
+    let first = write(root.path(), "first.jsonl", &[row.clone()]);
+    let second = write(root.path(), "copy.jsonl", &[copy]);
+    let report = collect_at(&request(root.path(), &[first, second]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 1);
+    row["message"]["id"] = Value::Null;
+    let missing = write(root.path(), "missing-claude.jsonl", &[row.clone(), row]);
+    let report = collect_at(&request(root.path(), &[missing]), now()).unwrap();
+    assert_eq!(report["totals"]["calls"], 2);
+    assert_eq!(report["totals"]["input_tokens"], 24);
+}
+
+#[test]
+fn valid_final_json_without_newline_is_counted_and_counters_saturate() {
+    let root = tempfile::tempdir().unwrap();
+    let path = write(root.path(), "final.jsonl", &[meta(root.path(), "thread")]);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    write!(
+        f,
+        "{}",
+        codex(
+            Some("final"),
+            1,
+            json!({"input_tokens":30,"output_tokens":5})
+        )
+    )
+    .unwrap();
+    drop(f);
+    let report = collect_at(&request(root.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 30);
+    let mut metrics = Metrics {
+        input_tokens: u64::MAX,
+        ..Metrics::default()
+    };
+    metrics.add(&Metrics {
+        input_tokens: 1,
+        ..Metrics::default()
+    });
+    assert_eq!(metrics.input_tokens, u64::MAX);
+}
+
+#[test]
+fn project_scope_is_exact_and_children_inherit_the_actual_parent() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let other = root.path().join("project-unrelated");
+    std::fs::create_dir(&other).unwrap();
+    let parent = write(root.path(), "parent.jsonl", &[meta(&project, "parent")]);
+    let child = write(
+        root.path(),
+        "child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":time(100),"payload":{"id":"thread","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}),
+            codex(Some("child-response"), 1, json!({"input_tokens":20})),
+        ],
+    );
+    let excluded = write(
+        root.path(),
+        "other.jsonl",
+        &[meta(&other, "unrelated"), {
+            let mut row = codex(Some("other-response"), 1, json!({"input_tokens":9000}));
+            row["payload"]["thread_id"] = json!("unrelated");
+            row
+        }],
+    );
+    let mut r = request(&project, &[parent, child, excluded]);
+    r.session_ids = vec!["parent".into()];
+    let report = collect_at(&r, now()).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 20);
+    assert_eq!(report["sessions"][0]["agent"], "subagent");
+}
+
+#[test]
+fn registered_git_worktree_matches_without_path_name_guessing() {
+    let root = tempfile::tempdir().unwrap();
+    let main = root.path().join("main");
+    let tree = root.path().join("other-location");
+    std::fs::create_dir_all(main.join(".git/worktrees/worker")).unwrap();
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(
+        main.join(".git/worktrees/worker/gitdir"),
+        tree.join(".git").to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        tree.join(".git"),
+        format!("gitdir: {}", main.join(".git/worktrees/worker").display()),
+    )
+    .unwrap();
+    std::fs::write(main.join(".git/worktrees/worker/commondir"), "../..").unwrap();
+    let path = write(
+        root.path(),
+        "tree.jsonl",
+        &[
+            meta(&tree, "thread"),
+            codex(Some("worktree"), 1, json!({"input_tokens":42})),
+        ],
+    );
+    let report = collect_at(&request(&main, &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["input_tokens"], 42);
+}
+
+#[test]
+fn wrappers_outputs_and_evidence_offsets_are_counted_without_returning_content() {
+    let root = tempfile::tempdir().unwrap();
+    let source =
+        "await Promise.allSettled([tools.read_file({path:'a'}),tools.read_file({path:'b'})]);";
+    let path = write(
+        root.path(),
+        "tools.jsonl",
+        &[
+            meta(root.path(), "thread"),
+            json!({"type":"response_item","timestamp":time(2),"payload":{"type":"custom_tool_call","call_id":"exec-a","name":"functions.exec","input":source}}),
+            json!({"type":"response_item","timestamp":time(1),"payload":{"type":"custom_tool_call_output","call_id":"exec-a","output":"x".repeat(21000)}}),
+        ],
+    );
+    let report = collect_at(&request(root.path(), std::slice::from_ref(&path)), now()).unwrap();
+    assert_eq!(report["totals"]["wrappers"], 1);
+    assert_eq!(report["totals"]["single_wrappers"], 0);
+    assert_eq!(report["totals"]["promise_batches"], 1);
+    assert_eq!(report["totals"]["large_outputs"], 1);
+    assert_eq!(report["totals"]["tool_output_chars"], 21000);
+    let offset = report["sessions"][0]["evidence"][0]["offset"]
+        .as_u64()
+        .unwrap();
+    let mut file = File::open(path).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    let mut line = String::new();
+    BufReader::new(file).read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap()["payload"]["call_id"],
+        "exec-a"
+    );
+    assert!(!report.to_string().contains(source));
+}
+
+#[test]
+fn byte_file_and_partial_line_limits_remain_explicit() {
+    let root = tempfile::tempdir().unwrap();
+    let path = write(
+        root.path(),
+        "large.jsonl",
+        &[
+            meta(root.path(), "thread"),
+            json!({"ignored":"x".repeat(10_000)}),
+            codex(Some("recent"), 1, json!({"input_tokens":3})),
+        ],
+    );
+    let mut r = request(root.path(), std::slice::from_ref(&path));
+    r.max_bytes = 1024;
+    let report = collect_at(&r, now()).unwrap();
+    assert!(report["coverage"]["bytes"].as_u64().unwrap() <= 1024);
+    assert_eq!(report["coverage"]["partial"], true);
+    assert_eq!(report["totals"]["input_tokens"], 3);
+    let second = write(
+        root.path(),
+        "second.jsonl",
+        &[
+            meta(root.path(), "thread"),
+            codex(Some("second"), 1, json!({"input_tokens":500})),
+        ],
+    );
+    r.transcripts.push(second.to_string_lossy().into_owned());
+    r.max_files = 1;
+    let report = collect_at(&r, now()).unwrap();
+    assert_eq!(report["coverage"]["files"], 1);
+    assert!(
+        report["coverage"]["gaps"]
+            .to_string()
+            .contains("file budget")
+    );
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    write!(f, "{{\"type\":").unwrap();
+    r.max_bytes = 100_000;
+    let report = collect_at(&r, now()).unwrap();
+    assert!(
+        report["coverage"]["gaps"]
+            .to_string()
+            .contains("Partial final")
+    );
+}
+
+#[test]
+fn unsupported_hermes_coverage_is_unknown_and_zero_budgets_are_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let path = write(root.path(), "empty.jsonl", &[]);
+    let mut r = request(root.path(), &[path]);
+    let report = collect_at(&r, now()).unwrap();
+    assert!(
+        report["coverage"]["gaps"]
+            .to_string()
+            .contains("Hermes project usage coverage is unknown")
+    );
+    r.max_bytes = 0;
+    assert!(collect_at(&r, now()).is_err());
+}
