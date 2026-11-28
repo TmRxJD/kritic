@@ -60,3 +60,14 @@ reason and partial evidence. Kev routing confidence is uncalibrated: the conserv
 0.85 probability/confidence gate is a routing policy, not a correctness probability.
 Independently check the returned locations and hashes before acting. No quota or
 general task performance saving is claimed from a narrow smoke test.
+
+## Live control checks
+
+A local Kev-4B check exposed an ambiguous original control question: an initial
+search was rejected because the loop had no evidence yet. The clarified contract
+distinguishes gathering from finishing, retaining the 0.85 gate unchanged. On four
+targeted states, the gate admitted the relevant search and grounded finish and
+blocked an irrelevant search and empty finish. Kev's top label for the irrelevant
+search was actually wrong; its low confidence blocked it. These checks demonstrate
+why the deterministic boundaries, uncertainty gate and frontier evidence review
+remain necessary. Four states are not a calibrated accuracy benchmark.
