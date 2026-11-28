@@ -46,7 +46,11 @@ pub fn recommendations(snapshot: &Value) -> Vec<Value> {
         let repeated = n(session, "repeated_inputs");
         let large = n(session, "large_outputs");
         let polls = n(session, "polls");
-        let mean = n(session, "input_tokens").checked_div(calls).unwrap_or(0);
+        let context_sum = session
+            .get("context_sum")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| n(session, "input_tokens"));
+        let mean = context_sum.checked_div(calls).unwrap_or(0);
         let output_mean = n(session, "output_tokens").checked_div(calls).unwrap_or(0);
         let mut add = |kind: &str, priority: &str, score: u64, observation: Value, action: &str| {
             findings.push((
@@ -99,7 +103,7 @@ pub fn recommendations(snapshot: &Value) -> Vec<Value> {
                 "large_response_context",
                 "medium",
                 mean / 1000,
-                json!({"mean_processed_input_tokens":mean,"context_peak":n(session,"context_peak"),"cache_read_tokens":n(session,"cache_read_tokens"),"uncached_input_tokens":n(session,"uncached_input_tokens")}),
+                json!({"mean_context_input_tokens":mean,"context_peak":n(session,"context_peak"),"cache_read_tokens":n(session,"cache_read_tokens"),"uncached_input_tokens":n(session,"uncached_input_tokens")}),
                 "Give each next decision a precise goal and bounded evidence corpus. Keep bulky reusable evidence in permanent artifacts and send compact references/results. Inspect reviewer scope and avoid forwarding full histories; preserve the user's session and handoff policy.",
             );
         }
@@ -114,10 +118,12 @@ pub fn recommendations(snapshot: &Value) -> Vec<Value> {
         }
     }
     findings.sort_by_key(|finding| std::cmp::Reverse(finding.0));
+    let mut seen = std::collections::BTreeSet::new();
     findings
         .into_iter()
-        .take(3)
         .map(|(_, finding)| finding)
+        .filter(|finding| seen.insert(finding["kind"].as_str().unwrap_or_default().to_owned()))
+        .take(3)
         .collect()
 }
 

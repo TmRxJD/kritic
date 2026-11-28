@@ -6,6 +6,15 @@ fn deferred_contract_requires_an_explicit_project() {
 }
 
 #[test]
+fn recurring_advice_does_not_repeat_the_same_action_for_each_session() {
+    let report = json!({"sessions":[{"session_id":"a","single_wrappers":10,"wrappers":10},
+        {"session_id":"b","single_wrappers":20,"wrappers":20}]});
+    let findings = recommendations(&report);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["session_id"], "b");
+}
+
+#[test]
 fn findings_are_ranked_bounded_and_never_claim_verified_savings() {
     let snapshot = json!({"sessions":[{"source":"codex","session_id":"s","calls":10,"input_tokens":1_000_000,"uncached_input_tokens":20_000,"output_tokens":30_000,"wrappers":20,"single_wrappers":20,"repeated_inputs":8,"large_outputs":7,"polls":12,"tool_calls":25}]});
     let findings = recommendations(&snapshot);

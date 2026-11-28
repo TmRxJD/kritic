@@ -29,6 +29,12 @@ Optional explicit `transcripts` and `session_ids` bound the log corpus. Discover
 uses project/session metadata and registered Git worktrees; directory names alone
 do not establish project ownership. Inspect coverage, read limits and parse errors.
 Do not treat a partial report or unavailable source as zero spending.
+Automatic discovery honors `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. It uses file
+last-write time only as an explicit append-log discovery optimization; actual row
+timestamps determine accounting. Bounded metadata probes prioritize verified
+project logs while retaining mixed/unknown active sources and older parent
+metadata. Probe bytes, skipped inactive bodies and remaining gaps are reported.
+Use explicit transcript paths when investigating imported or rewritten history.
 
 ## What it measures
 
