@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+- Enable bounded reasoning for hybrid Qwen planning by default after exact-request
+  replays exposed broad scans with reasoning disabled. Preserve planner inputs,
+  HTTP requests and raw responses, and give terminal Kev checks the full selected
+  packet. Non-thinking local models can explicitly set `reasoning=false`.
+
+- Restrict Kev control choices to the proposed phase with stable option order;
+  preserve source coordinates and tell the local planner to stop once the goal is
+  evidenced. Return only its selected snippets while retaining the full evidence
+  file, with regressions for phase legality, option order and packet selection.
+
 - Clarify local control phases so missing initial evidence requests gathering
   instead of premature escalation; keep the conservative confidence gate. Support
-  cold model startup within the 300-second local-task budget. Lower the default
+  cold model startup within a 240-second default local-task budget. Lower the default
   critic-pass deadline to 240 seconds to leave headroom under common MCP limits;
   unfinished review coverage remains explicit.
 

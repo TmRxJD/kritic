@@ -26,7 +26,8 @@ async fn planner_uses_scheduled_openai_endpoint_and_typed_response() {
                 if bytes.len() >= end + 4 + length {
                     let body: Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
                     assert!(headers.starts_with("post /v1/chat/completions http/1.1"));
-                    assert_eq!(body["reasoning_effort"], "none");
+                    assert_eq!(body["reasoning_effort"], "low");
+                    assert_eq!(body["max_completion_tokens"], 2048);
                     assert_eq!(body["response_format"]["type"], "json_schema");
                     assert_eq!(body["stream"], false);
                     let response = json!({"choices":[{"message":{"content":"{\"action\":\"search\",\"literal\":\"target\"}"},"finish_reason":"stop"}]}).to_string();
@@ -44,14 +45,28 @@ async fn planner_uses_scheduled_openai_endpoint_and_typed_response() {
     let planner = HttpPlanner::new(&LocalModel {
         url: format!("http://{address}"),
         model: "qwen-test".into(),
+        reasoning: true,
     })
     .unwrap();
+    let trace = tempfile::tempdir().unwrap();
+    planner.trace_to(trace.path()).unwrap();
     let action = planner
         .propose(&json!({"goal":"find target"}))
         .await
         .unwrap();
     assert!(matches!(action,Action::Search {literal} if literal=="target"));
     server.await.unwrap();
+    assert!(
+        trace
+            .path()
+            .join("planner-remaining-0-request.json")
+            .is_file()
+    );
+    let raw: Value = serde_json::from_slice(
+        &std::fs::read(trace.path().join("planner-remaining-0-response.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(raw["choices"][0]["finish_reason"], "stop");
 }
 
 struct MockPlanner(Mutex<std::collections::VecDeque<Result<Action, String>>>);
@@ -71,13 +86,33 @@ impl Decider for MockDecider {
     async fn decide(
         &self,
         state: &Value,
-        _: &BTreeMap<String, Question>,
+        questions: &BTreeMap<String, Question>,
     ) -> Result<Decision, String> {
         let selected = if state["proposal"]["action"] == "finish" {
             "finish"
         } else {
             "execute"
         };
+        let criteria = questions["next"].criteria.as_ref().unwrap();
+        assert_eq!(
+            criteria
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .map(String::as_str),
+            Some(selected)
+        );
+        assert!(criteria.get(selected).is_some());
+        assert!(
+            criteria
+                .get(if selected == "finish" {
+                    "execute"
+                } else {
+                    "finish"
+                })
+                .is_none()
+        );
         Ok(Decision {
             answers: BTreeMap::from([(
                 "next".into(),
@@ -137,8 +172,15 @@ async fn multi_step_loop_keeps_grounded_evidence() {
     .unwrap();
     assert_eq!(result.status, "evidence_gathered");
     assert_eq!(result.steps, 3);
-    assert_eq!(result.evidence[1].start_line, 2);
-    assert_eq!(result.evidence[1].excerpt_sha256, hash(b"fn target() {}"));
+    assert_eq!(result.evidence.len(), 1);
+    assert_eq!(result.evidence[0].id, 1);
+    assert_eq!(result.evidence[0].start_line, 2);
+    assert_eq!(result.evidence[0].excerpt_sha256, hash(b"fn target() {}"));
+    let raw: Vec<Value> = serde_json::from_slice(
+        &std::fs::read(Path::new(&result.evidence_dir).join("evidence.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(raw.len(), 2);
     assert!(
         Path::new(&result.evidence_dir)
             .join("result.json")
@@ -268,7 +310,8 @@ fn endpoint_rejects_remote_and_redirect_inputs() {
         assert!(
             HttpPlanner::new(&LocalModel {
                 url: url.into(),
-                model: "qwen3:8b".into()
+                model: "qwen3:8b".into(),
+                reasoning: true,
             })
             .is_err()
         );
@@ -276,7 +319,8 @@ fn endpoint_rejects_remote_and_redirect_inputs() {
     assert!(
         HttpPlanner::new(&LocalModel {
             url: "http://127.0.0.1:11434".into(),
-            model: "qwen3:8b".into()
+            model: "qwen3:8b".into(),
+            reasoning: true,
         })
         .is_ok()
     );
