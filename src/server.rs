@@ -24,12 +24,14 @@ use crate::tools::{
 use crate::ui::UiResult;
 use crate::vision::VisualResult;
 
+mod execution;
 mod git_ci;
 mod token_critic;
 mod token_metrics;
 mod ui_review;
 mod workflows;
 
+use execution::ExecutionParams;
 use token_critic::TokenCriticParams;
 pub use token_metrics::{TokenMetrics, TokenParams};
 
@@ -2156,6 +2158,30 @@ impl Kritic {
             .await
             .map_err(|e| e.to_string())??;
         audit(&self.kev.cfg, "token_critic", &report);
+        Ok(Json(report))
+    }
+
+    #[tool(name = "job_run")]
+    pub async fn job_run(
+        &self,
+        Parameters(p): Parameters<ExecutionParams>,
+    ) -> Result<Json<Value>, String> {
+        let request =
+            serde_json::from_value(p.request).map_err(|e| format!("invalid job request: {e}"))?;
+        let report = crate::jobs::run(&self.kev.cfg, request).await?;
+        audit(&self.kev.cfg, "job_run", &report);
+        Ok(Json(report))
+    }
+
+    #[tool(name = "agent_mailbox")]
+    pub async fn agent_mailbox(
+        &self,
+        Parameters(p): Parameters<ExecutionParams>,
+    ) -> Result<Json<Value>, String> {
+        let request = serde_json::from_value(p.request)
+            .map_err(|e| format!("invalid mailbox request: {e}"))?;
+        let report = crate::mailbox::run(&self.kev.cfg, request).await?;
+        audit(&self.kev.cfg, "agent_mailbox", &report);
         Ok(Json(report))
     }
 

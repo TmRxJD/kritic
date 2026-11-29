@@ -274,6 +274,13 @@ fn guide(tool: &str) -> Result<Guide, String> {
             "token-critic.md",
             "No GPU, API key or project manifest is required. Supply base_dir and an optional session/window filter; the collector discovers supported local Codex/Claude logs. Use explicit transcript paths for another log location. Verify coverage: absent logs, model identities and unsupported Hermes accounting remain unknown. Periodic use requires explicit user enrollment and a host scheduler; registering the tool does not start monitoring.",
         ),
+        "job_run" | "agent_mailbox" => (
+            None,
+            None,
+            false,
+            "contained-execution.md",
+            "Discover request={action:'schema'}. job_run requires explicit execution.json program/cwd enrollment and per-child host permissions/ownership/update checks. Use stable job IDs and returned wait cursors; never replay unknown outcomes. agent_mailbox is an explicit local pull channel, not native message interception. Use separate room/recipient cursors; progress is coalesced only for delivery, complete history retained. No model or GPU required.",
+        ),
         "route" | "context_trim" | "locate" => (
             Some("context"),
             None,

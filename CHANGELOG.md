@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Add opt-in durable command jobs with stable identities, explicit executable/cwd
+  enrollment, hidden workers, bounded delta waits, cooperative cancellation and
+  retained command receipts. Interrupted outcomes remain unknown and are never replayed.
+- Add a typed local mailbox with idempotent messages, progress coalescing, bounded
+  cursor reads and retained history. Native agent dispatch and urgent control remain explicit.
+- Stop owned Unix process groups on command timeout/cancellation; retain the
+  command capture limits. Enroll suspended Windows commands into owned Job Objects,
+  and retain Unix group identity through draining so cancellation after root exit
+  also stops pipe-holding descendants.
+- Recover terminal jobs from a validated authoritative receipt if a worker stops
+  before publishing its state mirror; mismatched outcome evidence is never accepted.
+
 - Tune agent tool usage from observed repeated build polling: bounded completion
   waits, one observation channel per job, compact parallel waits and revision-aware
   evidence reuse, preserving required checks and interactive control.

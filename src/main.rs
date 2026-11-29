@@ -32,6 +32,14 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Some(Cmd::Serve) => serve().await,
+        Some(Cmd::Job(a)) => exit_on(kritic::cli::execution::run(a, false).await),
+        Some(Cmd::Mailbox(a)) => exit_on(kritic::cli::execution::run(a, true).await),
+        Some(Cmd::JobWorker(a)) => {
+            let mut cfg = Config::load();
+            cfg.home = a.home;
+            cfg.runs_dir = a.runs_dir;
+            exit_on(kritic::jobs::worker(&cfg, &a.job_id).await)
+        }
         // An MCP client pipes stdin; a person at a terminal gets pointed somewhere useful.
         None if std::io::stdin().is_terminal() => {
             eprintln!(

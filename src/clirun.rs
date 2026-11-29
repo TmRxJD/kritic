@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
+mod process;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -275,6 +276,16 @@ pub async fn run(p: CliParams) -> CliResult {
 /// Execute once, preserving bounded raw output before returning previews.
 /// Evidence must be permanent caller-owned storage; existing files are never overwritten.
 pub async fn run_captured(p: CliParams, evidence_dir: Option<&Path>) -> CliResult {
+    run_controlled(p, evidence_dir, None).await
+}
+
+/// Execute once with cooperative cancellation. The signal is observed by this
+/// runner, never interpreted as permission to retry an interrupted operation.
+pub async fn run_controlled(
+    p: CliParams,
+    evidence_dir: Option<&Path>,
+    cancel_file: Option<&Path>,
+) -> CliResult {
     let t0 = Instant::now();
     if let Err(e) = validate(&p) {
         return CliResult::failed(e);
@@ -370,12 +381,41 @@ pub async fn run_captured(p: CliParams, evidence_dir: Option<&Path>) -> CliResul
         cmd.env(k, v);
     }
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.creation_flags(
+        0x0800_0000
+            | if cancel_file.is_some() {
+                0x0000_0004
+            } else {
+                0
+            },
+    ); // suspend only contained jobs
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.as_std_mut().process_group(0);
+    }
+    if cancel_file.is_some_and(Path::exists) {
+        res.error = Some("cancelled before process start; command not executed".into());
+        return res;
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             res.error = Some(format!("failed to start {}: {e}", resolved.display()));
             res.duration_ms = t0.elapsed().as_millis() as u64;
+            return res;
+        }
+    };
+    let mut owned = match cancel_file
+        .map(|_| process::OwnedProcess::attach(&child))
+        .transpose()
+    {
+        Ok(owned) => owned,
+        Err(error) => {
+            let _ = child.kill().await;
+            res.error = Some(format!(
+                "owned process admission failed before execution: {error}"
+            ));
             return res;
         }
     };
@@ -395,21 +435,75 @@ pub async fn run_captured(p: CliParams, evidence_dir: Option<&Path>) -> CliResul
     let mut err_task = CaptureTask(tokio::spawn(async move {
         capture_stream(&mut se, err_path, max).await
     }));
-    let waited = tokio::time::timeout(timeout, child.wait()).await;
+    let waited = {
+        let root_wait = async {
+            match owned.as_mut() {
+                Some(owned) => owned.wait_root(&mut child).await,
+                None => child.wait().await.map(Some),
+            }
+        };
+        tokio::select! {
+            result = tokio::time::timeout(timeout, root_wait) => Some(result),
+            () = cancellation(cancel_file) => None,
+        }
+    };
     match waited {
-        Ok(Ok(status)) => res.exit_code = status.code(),
-        Ok(Err(e)) => res.error = Some(format!("wait failed: {e}")),
-        Err(_) => {
+        Some(Ok(Ok(status))) => res.exit_code = status.and_then(|s| s.code()),
+        Some(Ok(Err(e))) => res.error = Some(format!("wait failed: {e}")),
+        None => {
+            if let Some(owned) = &mut owned {
+                let _ = owned.stop();
+            } else {
+                kill_tree(&mut child).await;
+            }
+            res.error = Some("cancelled; owned process cleanup attempted; side effects may have occurred; do not replay".into());
+        }
+        Some(Err(_)) => {
             res.timed_out = true;
-            kill_tree(&mut child).await;
+            if let Some(owned) = &mut owned {
+                let _ = owned.stop();
+            } else {
+                kill_tree(&mut child).await;
+            }
             res.error = Some(format!(
-                "timed out after {}s; process tree killed",
+                "timed out after {}s; process cleanup attempted; inspect external effects before any replay",
                 timeout.as_secs()
             ));
         }
     }
-    let (so_s, out_complete) = collect_capture(&mut out_task.0).await;
-    let (se_s, err_complete) = collect_capture(&mut err_task.0).await;
+    let capture = async {
+        tokio::join!(
+            collect_capture(&mut out_task.0),
+            collect_capture(&mut err_task.0)
+        )
+    };
+    tokio::pin!(capture);
+    let ((so_s, out_complete), (se_s, err_complete)) = tokio::select! {
+        result=&mut capture=>result,
+        ()=cancellation(cancel_file)=> {
+            let cleanup=owned.as_mut().and_then(|owned|owned.stop().err()).map(|e|format!("; cleanup failed: {e}")).unwrap_or_default();
+            if res.error.is_none(){res.error=Some(format!("cancelled during output capture; do not replay{cleanup}"));}
+            capture.await
+        }
+    };
+    if let Some(owned) = &mut owned
+        && let Err(error) = owned.stop()
+    {
+        res.error = Some(format!(
+            "owned descendant cleanup failed: {error}; do not replay"
+        ));
+    }
+    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+        Ok(Ok(status)) if !res.timed_out && res.error.is_none() => res.exit_code = status.code(),
+        Ok(Err(error)) => res.error = Some(format!("final process reap failed: {error}")),
+        Err(_) => {
+            res.error = Some(
+                "owned process did not reap after cleanup; external outcome unknown; do not replay"
+                    .into(),
+            )
+        }
+        _ => {}
+    }
     res.capture_complete = out_complete && err_complete;
     if !res.capture_complete {
         let detail = "output capture incomplete (read/write failure, inherited pipe timeout, or 16 MiB stream limit); inspect retained evidence; do not rerun a mutation to recover output";
@@ -423,6 +517,16 @@ pub async fn run_captured(p: CliParams, evidence_dir: Option<&Path>) -> CliResul
     res.ok = res.error.is_none();
     res.duration_ms = t0.elapsed().as_millis() as u64;
     res
+}
+
+async fn cancellation(path: Option<&Path>) {
+    let Some(path) = path else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    while !path.exists() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 struct CaptureTask(tokio::task::JoinHandle<(String, bool)>);
@@ -502,15 +606,25 @@ async fn capture_stream(
     (String::from_utf8_lossy(&head).into_owned(), complete)
 }
 
+// Legacy CLI callers can intentionally launch a managed service. Only timeout
+// cleanup applies there; durable jobs use the stronger lifetime-owned guard.
 async fn kill_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: the still-unreaped child was started as this group's leader.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
     #[cfg(windows)]
     if let Some(pid) = child.id() {
-        let _ = tokio::process::Command::new("taskkill")
+        let mut command = tokio::process::Command::new("taskkill");
+        command
+            .creation_flags(0x0800_0000)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+            .stderr(Stdio::null());
+        let _ = tokio::time::timeout(Duration::from_secs(2), command.status()).await;
     }
     let _ = child.kill().await;
 }
