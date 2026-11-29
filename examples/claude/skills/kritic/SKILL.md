@@ -60,6 +60,14 @@ See `docs/token-critic.md`. Registering the tool does not start a monitor.
 
 ### Local tool orchestration is optional and separate from critic timing
 
+For running builds/tests, retain the returned job/session ID and wait 30–60 seconds
+through the native completion tool; avoid repeated 1-second empty polls. Use one
+observation channel: do not alternate waits with log tails and process inventories.
+Read logs on failure, missing output or a diagnosed stall. Batch independent waits,
+project statuses and evidence paths, and preserve cancellation/user-input handling.
+Reuse observations at the same input/revision; never skip required validation or
+cache/replay mutations. See `docs/command-batching.md` for the completion recipe.
+
 For dependent reads/searches, discover `cli_run` with `task={"schema":true}` once,
 then supply a precise evidence goal, absolute cwd and explicit file/directory corpus.
 Configured local Qwen proposes actions, Kev selects typed decisions and Rust runs

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tune agent tool usage from observed repeated build polling: bounded completion
+  waits, one observation channel per job, compact parallel waits and revision-aware
+  evidence reuse, preserving required checks and interactive control.
+
 - Add a deterministic token critic with project/session/window scoping, provider-
   specific cache accounting, deduplicated response usage, ranked tool-efficiency
   recommendations and explicit conditional savings scenarios. Retain normalized
