@@ -87,6 +87,48 @@ that do not request persistent evidence.
 
 ## Orchestrator discipline
 
+### Completion waits instead of repeated inspection
+
+Observed session evidence showed the same 1-second empty `write_stdin` request
+16 times and the same build-log/process inspection 14 times in one 50-minute window.
+Those counts identify a workflow to inspect; they do not prove every call was
+unnecessary or establish billed savings.
+
+1. Start the authorized command once. Retain the returned session/job ID and raw
+   evidence path; do not rerun the command to recover its output.
+2. If still running, use the host's native completion wait with a 30–60 second
+   budget, capped at its supported maximum. Empty `write_stdin` polls should use
+   `yield_time_ms: 60000` where supported, rather than `1000`. A `functions.exec`
+   cell ID uses `functions.wait`; it is distinct from an exec process session ID.
+3. Use one observation channel. Do not also tail the same log and list compiler
+   processes on every wait. Read a bounded log excerpt after failure, missing
+   output or evidence of a stall. Preserve interactive input and cancellation.
+4. For independent jobs, wait together using `Promise.allSettled`, retaining each
+   job's identity. Return compact status, new diagnostic lines and evidence paths.
+   Keep waits bounded to 60 seconds so the host can process steering and progress.
+5. Recheck successful evidence only after a relevant input/revision changes or a
+   named uncertainty/freshness interval requires it. Mutations are never cached
+   or replayed; required post-change validation still runs.
+
+Example inside native Code Mode, with an actual running process session:
+
+```javascript
+const result = await tools.write_stdin({
+  session_id: runningSessionId, chars: "", yield_time_ms: 60000,
+  max_output_tokens: 2000
+});
+text({exit_code: result.exit_code, session_id: result.session_id,
+      output: result.output});
+```
+
+Do not turn a single long wait into an unbounded polling loop. A genuinely
+interactive job may need prompt handling sooner. These are portable agent
+instructions, not a claim that Kritic can intercept every opaque host call.
+Verify adoption using actual model-response counts and required evidence parity;
+changed workload, caching and overlapping windows confound apparent savings.
+
+### Decision and evidence discipline
+
 - Define the decision and required evidence before dispatching. Batch the known
   independent searches/reads/checks for that decision, then reassess the results.
 - In host Code Mode, use `Promise.allSettled` for independent tools and retain

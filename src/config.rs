@@ -260,6 +260,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "spec_lint",
     "token_metrics",
     "token_critic",
+    "job_run",
+    "agent_mailbox",
     "route",
     "context_trim",
     "locate",

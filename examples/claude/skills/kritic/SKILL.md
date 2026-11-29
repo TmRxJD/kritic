@@ -27,6 +27,17 @@ as part of invoking this test-release skill; they do not authorize publishing th
 
 ## Efficient execution before review
 
+When explicitly enrolled, use `job_run` for authorized noninteractive command
+batches: discover `request={action:"schema"}`, submit one plan with a stable ID,
+then use bounded waits and returned cursors. Routine checkpoints stay internal.
+Inspect exact errors and retained evidence; `succeeded` verifies process exits,
+not the task goal. Never replay an unknown outcome. Every child still needs host
+permissions, ownership and update checks; executable/cwd enrollment is not a sandbox.
+For a task with an explicitly assigned mailbox room and identities, post routine
+progress through `agent_mailbox`; the parent reads coalesced deltas. Keep native
+dispatch and urgent control available. Mailboxes do not inject into native sessions.
+See `docs/contained-execution.md`; both helpers work without a GPU or model.
+
 Before a tool sequence, define the next decision and the evidence it needs. Group
 independent lookups/checks in one execution and project their results before
 returning to the model. One JavaScript wrapper per command is not effective Code
@@ -59,6 +70,14 @@ Do not interrupt agents, edit their worktrees, alter settings or restart session
 See `docs/token-critic.md`. Registering the tool does not start a monitor.
 
 ### Local tool orchestration is optional and separate from critic timing
+
+For running builds/tests, retain the returned job/session ID and wait 30–60 seconds
+through the native completion tool; avoid repeated 1-second empty polls. Use one
+observation channel: do not alternate waits with log tails and process inventories.
+Read logs on failure, missing output or a diagnosed stall. Batch independent waits,
+project statuses and evidence paths, and preserve cancellation/user-input handling.
+Reuse observations at the same input/revision; never skip required validation or
+cache/replay mutations. See `docs/command-batching.md` for the completion recipe.
 
 For dependent reads/searches, discover `cli_run` with `task={"schema":true}` once,
 then supply a precise evidence goal, absolute cwd and explicit file/directory corpus.

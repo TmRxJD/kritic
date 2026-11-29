@@ -109,6 +109,11 @@ all-passing templates. Disabled irrelevant tools are expected.
 
 ## Filter noisy command output
 
+For contained tool use, opt-in [durable jobs and the agent mailbox](docs/contained-execution.md)
+provide runtime-owned waits, stable operation IDs, concise evidence packets and
+coalesced progress. No model or GPU is required. Explicit executable/cwd enrollment
+and per-child host authorization remain necessary; native calls are not intercepted.
+
 The [token critic](docs/token-critic.md) evaluates observed session usage, costly
 tool patterns and conditional savings opportunities without a model. Run it once
 or explicitly enroll a recurring read-only audit; it never changes agents itself.

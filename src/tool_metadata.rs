@@ -109,6 +109,12 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
         "token_critic" => {
             "Read-only session usage critique and conditional savings scenarios; no model. request={schema:true} gives its contract. Periodic use is opt-in; missing telemetry is not zero or billing."
         }
+        "job_run" => {
+            "Opt-in once-only command jobs: submit, bounded wait, status, cancel. No model or automatic retries. request={action:'schema'} gives enrollment, limits and evidence contract."
+        }
+        "agent_mailbox" => {
+            "Explicit local mailbox: validate messages, coalesce progress, retain results and read deltas. No native session injection. request={action:'schema'} gives the contract."
+        }
         "route" => {
             "Optional typed Codex model-tier advice. Low confidence or errors keep the standard tier; never override user routing."
         }

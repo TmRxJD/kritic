@@ -5,6 +5,7 @@ pub mod context;
 pub mod debt;
 pub mod detect;
 pub mod doctor;
+pub mod execution;
 pub mod fetch;
 pub mod framing;
 pub mod history;
@@ -71,6 +72,12 @@ pub enum Cmd {
     Timeline(timeline::TimelineArgs),
     /// Review session token usage and optimization candidates without a model.
     TokenCritic(token_critic::TokenCriticArgs),
+    /// Opt-in durable command jobs: submit, observe, wait or cancel JSON requests.
+    Job(execution::RuntimeArgs),
+    /// Explicit local agent mailbox: coalesced progress and retained result messages.
+    Mailbox(execution::RuntimeArgs),
+    #[command(hide = true)]
+    JobWorker(execution::WorkerArgs),
 }
 
 #[derive(Args, Debug)]

@@ -94,7 +94,7 @@ fn parameters(command: &Command, dry_run: bool) -> CliParams {
     }
 }
 
-fn validate(params: &BatchParams) -> Result<(), String> {
+pub(crate) fn validate(params: &BatchParams) -> Result<(), String> {
     if !(1..=16).contains(&params.commands.len()) {
         return Err("batch requires 1-16 commands".into());
     }
@@ -209,8 +209,16 @@ fn project(
     Ok(crate::clirun::clip(&selected, chars))
 }
 
-async fn execute(command: Command, dir: PathBuf, dry_run: bool, chars: usize) -> Item {
-    let result = crate::clirun::run_captured(parameters(&command, dry_run), Some(&dir)).await;
+async fn execute(
+    command: Command,
+    dir: PathBuf,
+    dry_run: bool,
+    chars: usize,
+    cancel: Option<PathBuf>,
+) -> Item {
+    let result =
+        crate::clirun::run_controlled(parameters(&command, dry_run), Some(&dir), cancel.as_deref())
+            .await;
     item(command, &dir, result, chars, dry_run)
 }
 
@@ -298,6 +306,16 @@ fn save(path: &Path, items: &[Option<Item>]) -> Result<(), String> {
 
 /// No retries, implicit parallelism, model calls, or claims about opaque host tools.
 pub async fn run(cfg: &Config, value: Value) -> Result<Value, String> {
+    run_controlled(cfg, value, None, None).await
+}
+
+/// The durable job worker supplies its permanent evidence directory and cancel signal.
+pub(crate) async fn run_controlled(
+    cfg: &Config,
+    value: Value,
+    dir: Option<PathBuf>,
+    cancel: Option<PathBuf>,
+) -> Result<Value, String> {
     let params: BatchParams =
         serde_json::from_value(value).map_err(|e| format!("invalid cli_run batch: {e}"))?;
     if params.schema {
@@ -310,7 +328,7 @@ pub async fn run(cfg: &Config, value: Value) -> Result<Value, String> {
         );
     }
     validate(&params)?;
-    let dir = crate::vision::run_dir(cfg, "cli_batch");
+    let dir = dir.unwrap_or_else(|| crate::vision::run_dir(cfg, "cli_batch"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("reserve batch evidence: {e}"))?;
     std::fs::write(
         dir.join("request.json"),
@@ -327,6 +345,10 @@ pub async fn run(cfg: &Config, value: Value) -> Result<Value, String> {
     while items.iter().any(Option::is_none) {
         for (index, command) in params.commands.iter().enumerate() {
             if items[index].is_some() || launched.contains(&index) {
+                continue;
+            }
+            if cancel.as_deref().is_some_and(Path::exists) {
+                items[index] = Some(skipped(command, "cancelled; command not executed"));
                 continue;
             }
             if orchestration_error.is_some() {
@@ -381,7 +403,26 @@ pub async fn run(cfg: &Config, value: Value) -> Result<Value, String> {
             let child_dir = dir.join(&command.id);
             let dry_run = params.dry_run;
             launched.insert(index);
-            jobs.spawn(async move { (index, execute(command, child_dir, dry_run, chars).await) });
+            // Record actual scheduling before starting an external operation.
+            if let Err(error) =
+                crate::jobs::store::atomic_json(&dir.join("launches.json"), &launched)
+            {
+                orchestration_error = Some(format!(
+                    "launch journal failed: {error}; no further commands admitted"
+                ));
+                items[index] = Some(skipped(
+                    &command,
+                    "launch journal failed; command not executed",
+                ));
+                continue;
+            }
+            let signal = cancel.clone();
+            jobs.spawn(async move {
+                (
+                    index,
+                    execute(command, child_dir, dry_run, chars, signal).await,
+                )
+            });
         }
         if jobs.is_empty() {
             break;
