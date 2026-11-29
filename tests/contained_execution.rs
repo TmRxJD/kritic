@@ -10,6 +10,7 @@ fn invoke(root: &Path, tool: &str, request: &Value) -> Result<Value, String> {
         .env("KRITIC_HOME", root.join("home"))
         .env("KRITIC_RUNS_DIR", root.join("runs"))
         .env("KRITIC_BACKEND", "off")
+        .env("TOKIO_WORKER_THREADS", "7")
         .env_remove("KRITIC_CONFIG")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -42,7 +43,7 @@ fn detached_job_runs_six_steps_once_across_cli_exit_and_keeps_full_results() {
     std::fs::write(home.join("execution.json"),json!({"version":1,"enabled":true,"allowed_roots":[root.path()],"allowed_programs":[python],"max_active_jobs":2}).to_string()).unwrap();
     let marker = root.path().join("executions.txt");
     let commands:Vec<Value>=(0..6).map(|n|{
-        let code=format!("from pathlib import Path;p=Path({:?});p.open('a').write('{}\\n');print('step-{}');print('x'*1000)",marker.display().to_string(),n,n);
+        let code=format!("import os;assert os.environ.get('TOKIO_WORKER_THREADS')=='7';from pathlib import Path;p=Path({:?});p.open('a').write('{}\\n');print('step-{}');print('x'*1000)",marker.display().to_string(),n,n);
         json!({"id":format!("step{n}"),"program":python,"args":["-c",code],"cwd":root.path(),"depends_on":if n==0{vec![]}else{vec![format!("step{}",n-1)]},"output":{"contains":"step-"}})
     }).collect();
     let plan = json!({"job_id":"six-steps","goal":"Run the six authorized fixture steps once","authorization":"Isolated integration fixture only","input_revision":"fixture-v1","completion_criteria":["Six ordered marker lines and matching step output"],"batch":{"commands":commands,"timeout_s":20,"max_output_chars":4000}});

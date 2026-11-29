@@ -165,7 +165,6 @@ pub(super) fn submit(cfg: &Config, plan: &mut Plan) -> Result<Value, String> {
         .map_err(|e| format!("publish admission: {e}; no worker started"))?;
     let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     command
-        .env("TOKIO_WORKER_THREADS", "1")
         .arg("job-worker")
         .arg("--job-id")
         .arg(&plan.job_id)

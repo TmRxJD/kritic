@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve the caller's runtime environment in detached jobs; the worker must not
+  override child Tokio concurrency settings. CLI regression verifies inherited values.
+
 - Add opt-in durable command jobs with stable identities, explicit executable/cwd
   enrollment, hidden workers, bounded delta waits, cooperative cancellation and
   retained command receipts. Interrupted outcomes remain unknown and are never replayed.
