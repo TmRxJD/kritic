@@ -52,13 +52,24 @@ pub fn inspect(base: &Path, case: &SessionCase) -> Result<Assessment, String> {
         || policy.max_user_turns == Some(0)
         || policy.max_history_bytes == Some(0)
         || policy.context_window_tokens == Some(0)
+        || [
+            policy.max_model_responses,
+            policy.max_tool_calls,
+            policy.max_output_tokens,
+            policy.max_mean_context_tokens,
+        ]
+        .contains(&Some(0))
         || policy
             .max_context_fraction
             .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 1.0)
         || (policy.enabled
             && policy.max_user_turns.is_none()
             && policy.max_history_bytes.is_none()
-            && policy.max_context_fraction.is_none())
+            && policy.max_context_fraction.is_none()
+            && policy.max_model_responses.is_none()
+            && policy.max_tool_calls.is_none()
+            && policy.max_output_tokens.is_none()
+            && policy.max_mean_context_tokens.is_none())
     {
         return Err("Invalid or vacuous session policy thresholds/context budget".into());
     }

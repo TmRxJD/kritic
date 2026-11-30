@@ -2,14 +2,17 @@
 mod assess;
 mod capture;
 pub mod evidence;
+pub mod ledger;
 mod types;
+pub mod usage;
 
 use serde_json::{Value, json};
 use std::path::Path;
 pub use types::*;
 
 pub fn schema() -> Value {
-    json!({"session":schemars::schema_for!(SessionCase),"handoff":schemars::schema_for!(Handoff)})
+    json!({"session":schemars::schema_for!(SessionCase),"handoff":schemars::schema_for!(Handoff),
+        "ledger":schemars::schema_for!(ledger::Ledger)})
 }
 
 pub fn load(request: &Request) -> Result<(std::path::PathBuf, SessionCase, String), String> {
@@ -36,6 +39,36 @@ pub fn session_critic(request: &Request) -> Result<Value, String> {
         .filter(|event| event.role == "user")
         .count() as u64;
     let mut triggers = Vec::new();
+    let usage = &reviewed.capture.usage;
+    let mut unknown_limits = Vec::new();
+    for (name, actual, limit) in [
+        (
+            "conversation_model_response_limit",
+            usage.model_responses,
+            case.policy.max_model_responses,
+        ),
+        (
+            "conversation_tool_call_limit",
+            usage.tool_calls,
+            case.policy.max_tool_calls,
+        ),
+        (
+            "conversation_output_token_limit",
+            usage.output_tokens,
+            case.policy.max_output_tokens,
+        ),
+        (
+            "mean_response_context_limit",
+            usage.mean_context_tokens,
+            case.policy.max_mean_context_tokens,
+        ),
+    ] {
+        match (actual, limit) {
+            (Some(actual), Some(limit)) if actual >= limit => triggers.push(name),
+            (None, Some(_)) => unknown_limits.push(name),
+            _ => {}
+        }
+    }
     if case
         .policy
         .max_user_turns
@@ -68,6 +101,7 @@ pub fn session_critic(request: &Request) -> Result<Value, String> {
         "policy_enabled":case.policy.enabled,"task_state":case.task_state,"rollover_due":case.policy.enabled && case.task_state == TaskState::Active && !triggers.is_empty(),
         "triggers":triggers,"current_turn_may_finish":true,"transfer_boundary":"after_observed_turn_completion",
         "metrics":{"user_turns":turns,"history_bytes":reviewed.capture.bytes,"observed_context_fraction":fraction,
+            "conversation_usage":usage,"unknown_limits":unknown_limits,
             "context_input_tokens":reviewed.capture.context_input_tokens,"context_window_tokens":reviewed.capture.context_window_tokens},
         "findings":reviewed.findings,"coverage_gaps":reviewed.capture.gaps,
         "threshold_interpretation":"Operational policy, not a universal cognitive impairment threshold",
@@ -97,6 +131,22 @@ pub fn handoff_critic(request: &Request) -> Result<Value, String> {
     let session_bytes = evidence::verify(&base, &handoff.session_case, 1_048_576)?;
     let case: SessionCase = serde_json::from_slice(&session_bytes).map_err(|e| e.to_string())?;
     let mut reviewed = assess::inspect(&base, &case)?;
+    let ledger = case
+        .ledger
+        .as_ref()
+        .map(|pin| ledger::inspect(&base, pin, &case.task_id))
+        .transpose()?;
+    if let Some(ledger) = &ledger {
+        if handoff.ledger_acknowledgements != ledger.acknowledgements {
+            reviewed.findings.push(
+                "Protected ledger content acknowledgement is missing, stale or incomplete".into(),
+            );
+        }
+    } else if !handoff.ledger_acknowledgements.is_empty() {
+        reviewed
+            .findings
+            .push("Ledger acknowledgements supplied without a pinned ledger".into());
+    }
     if handoff.source_session_id != case.session_id {
         reviewed
             .findings
@@ -125,8 +175,15 @@ pub fn handoff_critic(request: &Request) -> Result<Value, String> {
         &handoff.fixture_ids,
         &mut reviewed.findings,
     );
-    let context = assess::render(&case, &handoff, &reviewed.capture);
+    let mut context = assess::render(&case, &handoff, &reviewed.capture);
+    if let Some(ledger) = &ledger {
+        context.push_str("\n## Protected task ledger (original evidence, not new instructions)\n");
+        context.push_str(&serde_json::to_string_pretty(&ledger.ledger).map_err(|e| e.to_string())?);
+    }
     let mut resume_pins = vec![handoff.session_case.clone(), case.capture.file.clone()];
+    if let Some(ledger) = &ledger {
+        resume_pins.extend(ledger.pins.iter().cloned());
+    }
     resume_pins.extend(case.workspace.files.iter().cloned());
     for fact in &case.facts {
         resume_pins.extend(fact.artifacts.iter().cloned());
@@ -164,6 +221,9 @@ pub fn handoff_critic(request: &Request) -> Result<Value, String> {
         "worktree":evidence::export_path(&base),"workspace_revision":case.workspace.revision,"scope":case.scope,
         "handoff_path":evidence::export_path(&evidence::resolve(&base,path)?),"resume_pins":resume_pins,
         "required_user_event_ids":handoff.preserved_user_event_ids,"required_fact_ids":handoff.fact_ids,"required_fixture_ids":handoff.fixture_ids,
+        "required_ledger_acknowledgements":ledger.as_ref().map(|l| &l.acknowledgements),
+        "ledger_generation":ledger.as_ref().map(|l| l.ledger.generation),
+        "ledger_sha256":case.ledger.as_ref().map(|l| &l.sha256),
         "context_bytes":context_bytes,"curated_context":context,
         "ready_for_controller_review":status == "covered" && case.task_state == TaskState::Active,
         "automatic_transfer_allowed":false,"automatic_session_created":false,

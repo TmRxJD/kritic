@@ -1,5 +1,27 @@
 # Session and handoff critics
 
+[Conversation lifecycle research and implementation plan](session-lifecycle-plan.md)
+and [host enrollment contract](../integrations/session-lifecycle/README.md).
+
+**Conversation length and context length are independent.** Optional
+`max_model_responses`, `max_tool_calls`, and `max_output_tokens` govern the session's
+lifetime conversation; compaction does not reset these metrics. Optional
+`max_mean_context_tokens` and the existing context-fraction policy describe response
+inputs. These are operational budgets, not a diagnosis of impairment. Missing
+provider usage is unknown. No automatic rollover is enabled by these fields.
+
+An optional `ledger={path,sha256}` pins a permanent append-only task ledger. Discover
+its JSON contract with `kritic session --schema`. Each revision retains the previous
+entries unchanged, pins its predecessor and appends source-case/event quotes. The
+bounded chain preserves corrections, decisions, rejected approaches and unfinished
+work even if a new session summary omits them. Pin original source cases/captures
+immutably; a ledger cannot reference the same mutable case that embeds its own hash.
+`handoff.ledger_acknowledgements` must match the complete item-content digest map.
+The same map is required as `accepted_ledger_acknowledgements` at ownership acceptance.
+These checks prove declared content delivery, not semantic completeness or understanding.
+Lineage is bounded at 32 revisions/256 entries, with explicit errors rather than
+automatic history deletion. Keep full original evidence outside the prompt.
+
 Opt-in, model-free checks for **declared, pinned evidence**, not a diagnosis of
 impairment or proof that a summary is semantically complete.
 [Research and design limits](session-continuity-research.md).

@@ -89,6 +89,8 @@ jobs:
           COORDINATION_TEST_ROOT: ${{ runner.temp }}/coordination-tests
           PYTHONDONTWRITEBYTECODE: "1"
         run: python -B -m unittest discover -s integrations/coordination -p 'test_*.py'
+      - name: Conversation lifecycle and durable continuation gates
+        run: python -B -m unittest discover -s integrations/session-lifecycle -p 'test_*.py'
       - name: Prompt intake adapter contracts
         run: python -B -m unittest discover -s integrations/prompt-critic -p 'test_*.py'
       - name: Prompt core and native-provider event contracts

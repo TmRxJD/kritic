@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "mode": "observe",
+  "authorization": "Replace with the explicit enrollment reference; observe never launches or blocks",
+  "conversation_limits": {
+    "model_responses": 128,
+    "tool_calls": 512,
+    "output_tokens": 100000
+  },
+  "warning_fraction": 0.75,
+  "context_limit_tokens": 120000
+}

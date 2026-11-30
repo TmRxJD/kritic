@@ -27,7 +27,9 @@ def schema():
         'status':{'transfer_id':text}}
     return {'oneOf':[{'type':'object','additionalProperties':False,
         'required':['phase','host','session_id',*properties],
-        'properties':dict(identity_fields,phase={'const':phase},**properties)} for phase,properties in phases.items()]}
+        'properties':dict(identity_fields,phase={'const':phase},**properties,
+            **({'accepted_ledger_acknowledgements':{'type':'object','maxProperties':256,
+                'additionalProperties':{'type':'string','pattern':'^[0-9a-f]{64}$'}}} if phase == 'accept' else {}))} for phase,properties in phases.items()]}
 
 
 def read_pin(reference, limit=1_000_000):
@@ -134,7 +136,7 @@ def transfer(request):
               'status':('transfer_id',)}
     if phase not in extras:
         raise ValueError('transfer phase must be prepare, bind, accept, cancel or status')
-    fields(request,common+extras[phase],optional)
+    fields(request,common+extras[phase],optional + (('accepted_ledger_acknowledgements',) if phase == 'accept' else ()))
     key = actor_id(request['host'],request['session_id'],request.get('agent_id','main'))
     with transaction() as db:
         if phase == 'prepare':
@@ -197,6 +199,9 @@ def transfer(request):
             raise ValueError('Only the bound successor can acknowledge and accept')
         if request['handoff_sha256'] != report['handoff_sha256']:
             raise ValueError('Successor acknowledged the wrong handoff hash')
+        required_ledger = report.get('required_ledger_acknowledgements') or {}
+        if request.get('accepted_ledger_acknowledgements', {}) != required_ledger:
+            raise ValueError('Incomplete or stale successor ledger content acknowledgement')
         for supplied,required in [('accepted_user_event_ids','required_user_event_ids'),('accepted_fact_ids','required_fact_ids'),('accepted_fixture_ids','required_fixture_ids')]:
             values = request[supplied]
             if not isinstance(values,list) or len(values) != len(set(values)) or set(values) != set(report[required]):
