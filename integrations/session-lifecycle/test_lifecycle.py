@@ -130,6 +130,15 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Launch requires'):
             self.run_event('launch_intent', {'controller_id': 'test-controller'})
 
+    def test_new_tool_request_invalidates_boundary_and_checkpoint(self):
+        self.response('one')
+        self.response('two')
+        self.run_event('turn_complete', {'task_state': 'active'})
+        self.checkpoint()
+        self.run_event('tool_call', {'tool_id': 'new-tool', 'tool_name': 'exec_command'})
+        with self.assertRaisesRegex(ValueError, 'Launch requires'):
+            self.run_event('launch_intent', {'controller_id': 'test-controller'})
+
     def test_observe_mode_does_not_block_or_launch(self):
         self.cfg['mode'] = 'observe'
         self.response('one')
