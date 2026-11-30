@@ -226,5 +226,6 @@ pub fn parse(case: &SessionCase, bytes: &[u8]) -> Result<CaptureData, String> {
         context_input_tokens,
         context_window_tokens,
         gaps,
+        usage: crate::usage::measure(case.capture.format, bytes)?,
     })
 }

@@ -127,6 +127,86 @@ fn complete_handoff_preserves_corrections_and_actual_remaining_work() {
 }
 
 #[test]
+fn protected_ledger_survives_omitted_summary_and_rejects_history_rewrite() {
+    let mut f = Fixture::new();
+    f.save();
+    let source = write(
+        &f.root.canonicalize().unwrap(),
+        ".state/original-case.json",
+        &std::fs::read(f.root.join(".state/session.json")).unwrap(),
+    );
+    let entry = json!({"id":"original-correction","kind":"correction","source_case":source,
+        "event_id":"u2","quote":"Stop using newest-final.dat.","artifacts":[]});
+    let ledger =
+        json!({"version":1,"task_id":"imports","generation":1,"previous":null,"entries":[entry]});
+    let pin = write(
+        &f.root,
+        ".state/ledger-1.json",
+        &serde_json::to_vec(&ledger).unwrap(),
+    );
+    f.case["ledger"] = pin.clone();
+    // Neither the summary fact list nor the handoff's fact IDs include the correction.
+    f.case["facts"].as_array_mut().unwrap().remove(0);
+    f.handoff["fact_ids"] = json!(["fix-imports"]);
+    assert_eq!(f.review()["status"], "blocked");
+    let reviewed = kritic_continuity::ledger::inspect(
+        &f.root.canonicalize().unwrap(),
+        &serde_json::from_value(pin.clone()).unwrap(),
+        "imports",
+    )
+    .unwrap();
+    f.handoff["ledger_acknowledgements"] =
+        serde_json::to_value(&reviewed.acknowledgements).unwrap();
+    let report = f.review();
+    assert_eq!(report["status"], "covered");
+    assert!(
+        report["curated_context"]
+            .as_str()
+            .unwrap()
+            .contains("original-correction")
+    );
+    let mut rewritten = ledger.clone();
+    rewritten["generation"] = json!(2);
+    rewritten["previous"] = pin;
+    rewritten["entries"][0]["quote"] = json!("Use fixture.dat");
+    f.case["ledger"] = write(
+        &f.root,
+        ".state/ledger-2.json",
+        &serde_json::to_vec(&rewritten).unwrap(),
+    );
+    f.save();
+    let error = handoff_critic(&Request {
+        base_dir: f.root.to_string_lossy().into(),
+        case_path: Some(".state/handoff.json".into()),
+    })
+    .unwrap_err();
+    assert!(error.contains("rewrote protected history"));
+}
+
+#[test]
+fn conversation_response_budget_triggers_with_small_current_context() {
+    let mut f = Fixture::new();
+    let capture = std::fs::read_to_string(f.root.join(".state/capture.jsonl")).unwrap();
+    let extra = json!({"id":"a1","session_id":"source","role":"assistant","text":"Working",
+        "model_step_id":"step1","usage":{"input_tokens":1000,"output_tokens":50}});
+    let bytes = format!("{capture}{extra}\n");
+    f.case["capture"]["file"] = write(&f.root, ".state/capture.jsonl", bytes.as_bytes());
+    f.case["policy"]["max_user_turns"] = Value::Null;
+    f.case["policy"]["max_context_fraction"] = Value::Null;
+    f.case["policy"]["max_model_responses"] = json!(1);
+    let report = f.session();
+    assert_eq!(report["rollover_due"], true);
+    assert_eq!(
+        report["triggers"],
+        json!(["conversation_model_response_limit"])
+    );
+    assert_eq!(
+        report["metrics"]["conversation_usage"]["mean_context_tokens"],
+        1000
+    );
+}
+
+#[test]
 fn omitted_user_correction_and_declared_fact_block_resume() {
     let mut f = Fixture::new();
     f.handoff["preserved_user_event_ids"] = json!(["u1"]);
