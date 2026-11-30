@@ -1,5 +1,7 @@
 # Explicit session lifecycle enrollment
 
+For local Codex, see the [native event adapter and installation](CODEX.md).
+
 This adapter is a host-neutral event gate, not a native hook installer or model
 launcher. Requires Python 3.11+ standard library. Existing host integrations use
 Python; evidence and source validation remain in Kritic's Rust continuity crate.
@@ -56,8 +58,9 @@ never reset its journal to evade a budget or ownership reservation.
 
 ## Native coverage and setup verification
 
-- Codex/Claude/Hermes: this normalized adapter can be called by a harness that
-  owns response and turn events. No automatic host enrollment is included.
+- Codex has an opt-in native hook adapter with model-attempt accounting and
+  prompt/Stop boundary controls; see [coverage and trust](CODEX.md). Claude/Hermes
+  can supply normalized events through their own explicit host integrations.
 - Native pre-tool hooks: can guard tool calls, but cannot prove complete model
   response coverage or gate a tool-free model turn. Do not claim those semantics.
 - MCP tools: session/handoff critics evaluate supplied evidence; they do not run

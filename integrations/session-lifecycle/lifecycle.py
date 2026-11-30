@@ -83,6 +83,8 @@ def evaluate(state, cfg):
             unknown.append('context_tokens')
         elif actual >= cfg['context_limit_tokens']:
             triggers.append('context:input_tokens')
+    if state.get('coverage_gaps'):
+        unknown.append('host_event_coverage')
     return triggers, warnings, unknown
 
 
@@ -109,8 +111,18 @@ def verify_originals(report):
 def apply(state, event, cfg, source_state=None):
     kind = event['kind']
     data = event['data']
-    if kind == 'model_response':
-        exact(data, ('response_id', 'tool_calls'), ('input_tokens', 'output_tokens'))
+    if kind == 'coverage_gap':
+        exact(data, ('reason',))
+        reason = nonempty(data['reason'])
+        gaps = state.setdefault('coverage_gaps', [])
+        if reason not in gaps:
+            if len(gaps) >= 16:
+                raise ValueError('Coverage issue journal capacity reached; inspect retained errors')
+            gaps.append(reason)
+    elif kind == 'model_response':
+        exact(data, ('response_id', 'tool_calls'), ('input_tokens', 'output_tokens', 'context_kind'))
+        if data.get('context_kind', 'task') not in ('task', 'maintenance'):
+            raise ValueError('Unknown model-response context kind')
         response_id = nonempty(data['response_id'])
         fingerprint = digest(data)
         previous = state['responses'].get(response_id)
@@ -126,8 +138,23 @@ def apply(state, event, cfg, source_state=None):
                 state['conversation']['output_tokens'] = None
             else:
                 state['conversation']['output_tokens'] += number(output)
-            state['context_tokens'] = number(data['input_tokens']) if 'input_tokens' in data else None
+            if data.get('context_kind', 'task') == 'task':
+                state['context_tokens'] = number(data['input_tokens']) if 'input_tokens' in data else None
             state['boundary'] = False
+    elif kind == 'tool_call':
+        exact(data, ('tool_id', 'tool_name'))
+        tool_id = nonempty(data['tool_id'])
+        nonempty(data['tool_name'])
+        tools = state.setdefault('tools', {})
+        if tool_id in tools and tools[tool_id] != data['tool_name']:
+            raise ValueError('Conflicting tool identity')
+        if tool_id not in tools:
+            if len(tools) >= 20000:
+                raise ValueError('Tool journal capacity reached; preserve state and use recovery')
+            tools[tool_id] = data['tool_name']
+            state['conversation']['tool_calls'] += 1
+            state['boundary'] = False
+            state.pop('checkpoint', None)
     elif kind == 'user_input':
         exact(data, ('source',))
         pin(data['source'])
@@ -136,7 +163,7 @@ def apply(state, event, cfg, source_state=None):
         state['task_state'] = 'active'
     elif kind == 'compaction':
         exact(data, ('input_tokens',))
-        state['context_tokens'] = number(data['input_tokens'])
+        state['context_tokens'] = number(data['input_tokens']) if data['input_tokens'] is not None else None
         # Compaction can relieve context pressure, never a conversation budget.
     elif kind == 'turn_complete':
         exact(data, ('task_state',))
@@ -277,6 +304,7 @@ def process(db_path, cfg, event):
         result = {'decision': 'block' if blocked else 'allow', 'rotation_due': state['due'],
                   'triggers': triggers, 'warnings': warnings, 'unknown_metrics': unknown,
                   'conversation': state['conversation'], 'context_tokens': state['context_tokens'],
+                  'coverage_gaps': state.get('coverage_gaps', []),
                   'launch': state.get('launch'), 'writer_ownership_transferred': False,
                   'next_action': 'Reconcile unknown launch; never replay' if state.get('launch', {}).get('status') == 'unknown'
                       else 'Prepare pinned task ledger/handoff; recovery calls remain available' if blocked else 'Continue',
