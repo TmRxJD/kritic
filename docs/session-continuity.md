@@ -3,6 +3,10 @@
 [Conversation lifecycle research and implementation plan](session-lifecycle-plan.md)
 and [host enrollment contract](../integrations/session-lifecycle/README.md).
 
+Local Codex now has an [opt-in native adapter](../integrations/session-lifecycle/CODEX.md).
+It accounts model attempts and controls supported prompt/Stop boundaries. Native
+model-request hooks cannot block requests, and untrusted registrations do not run.
+
 **Conversation length and context length are independent.** Optional
 `max_model_responses`, `max_tool_calls`, and `max_output_tokens` govern the session's
 lifetime conversation; compaction does not reset these metrics. Optional

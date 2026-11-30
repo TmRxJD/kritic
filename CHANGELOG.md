@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add an opt-in local Codex host adapter for native model-attempt accounting,
+  requested-tool counts, prompt gating, Stop control and compaction observations.
+  Preserve retry identity, missing-usage gaps and separate conversation/context
+  counters. Model-request hooks remain diagnostic-only.
+- Add additive content-addressed Codex deployment, exact recovery commands and
+  isolated-Python/native-format regressions. Preserve native hook trust and
+  default observe mode; no automatic replacement session or ownership takeover.
+
 - Distinguish conversation lifetime response/tool/output budgets from current and
   mean input context. Compaction never resets conversation counters; missing
   provider usage remains unknown and reasoning is not charged twice.

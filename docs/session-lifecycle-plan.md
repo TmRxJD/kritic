@@ -64,8 +64,11 @@ The integration consumes normalized host events, not arbitrary native hook JSON.
 The host must submit every response, user input and observed turn completion, and
 honor the decision before starting the next turn. A pre-tool hook alone cannot
 enforce model round trips; an MCP call alone cannot force a new desktop session.
-There is no automatic native Codex/Claude/Hermes hook installation or launcher in
-this change. A host controller must explicitly enroll and implement these events;
+The follow-up [Codex native adapter](../integrations/session-lifecycle/CODEX.md)
+implements explicit local installation and event mapping. Model-request hooks are
+diagnostic-only; prompt/Stop boundaries supply the supported controls. Claude/Hermes
+still require normalized adapters. No automatic fresh-session launcher is included.
+A host controller must explicitly enroll and implement unsupported lifecycle operations;
 unsupported lifecycle control is a setup gap, never a claim of seamless rollover.
 
 No global no-handoff rule is changed. The sample policy defaults to observe.
