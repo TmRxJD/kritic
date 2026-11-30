@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Distinguish conversation lifetime response/tool/output budgets from current and
+  mean input context. Compaction never resets conversation counters; missing
+  provider usage remains unknown and reasoning is not charged twice.
+- Add a source-pinned append-only task ledger and content acknowledgements to
+  handoff review and worktree ownership acceptance, preserving corrections omitted
+  from a successor's summary and rejecting rewritten history.
+- Add an explicitly enrolled host-neutral lifecycle journal/gate with warnings,
+  next-turn enforcement, recovery access, checkpoint invalidation and durable
+  launch-intent reconciliation. Default observe mode; no automatic native hook
+  installation, session launch, global policy change or ownership transfer.
+
 - Preserve the caller's runtime environment in detached jobs; the worker must not
   override child Tokio concurrency settings. CLI regression verifies inherited values.
 
