@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 fn terminal(status: &str) -> bool {
     matches!(
@@ -163,29 +162,7 @@ pub(super) fn submit(cfg: &Config, plan: &mut Plan) -> Result<Value, String> {
     )?;
     std::fs::rename(&staging, &dir)
         .map_err(|e| format!("publish admission: {e}; no worker started"))?;
-    let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    command
-        .arg("job-worker")
-        .arg("--job-id")
-        .arg(&plan.job_id)
-        .arg("--home")
-        .arg(&cfg.home)
-        .arg("--runs-dir")
-        .arg(&cfg.runs_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000 | 0x0000_0008); // hidden, detached
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    if let Err(error) = command.spawn() {
+    if let Err(error) = super::launch::worker(cfg, &plan.job_id) {
         store::atomic_json(
             &dir.join("state.json"),
             &State {

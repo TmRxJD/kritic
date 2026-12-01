@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prevent Windows detached job workers from inheriting the submit client's
+  capture handles. Verify capture EOF while the worker remains behind a barrier.
 - Add an opt-in local Codex host adapter for native model-attempt accounting,
   requested-tool counts, prompt gating, Stop control and compaction observations.
   Preserve retry identity, missing-usage gaps and separate conversation/context

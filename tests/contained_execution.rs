@@ -113,6 +113,56 @@ fn detached_job_runs_six_steps_once_across_cli_exit_and_keeps_full_results() {
 }
 
 #[test]
+fn captured_submit_reaches_eof_before_worker_is_released() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let python = kritic::clirun::resolve(if cfg!(windows) { "python" } else { "python3" }).unwrap();
+    std::fs::write(home.join("execution.json"), json!({"version":1,"enabled":true,"allowed_roots":[root.path()],"allowed_programs":[python],"max_active_jobs":1}).to_string()).unwrap();
+    let release = root.path().join("release");
+    let completed = root.path().join("completed");
+    let code = format!(
+        "import time;from pathlib import Path;r=Path({:?});deadline=time.monotonic()+15\nwhile not r.exists() and time.monotonic()<deadline:time.sleep(.05)\nPath({:?}).write_text('done')",
+        release.display().to_string(),
+        completed.display().to_string()
+    );
+    let plan = json!({"job_id":"capture-eof","goal":"Verify submit transport closes independently of execution","authorization":"Isolated test fixture","input_revision":"fixture-v1","completion_criteria":["Capture EOF before releasing worker"],"batch":{"commands":[{"id":"barrier","program":python,"args":["-c",code],"cwd":root.path()}],"timeout_s":20,"max_output_chars":400}});
+    let path = root.path().to_path_buf();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let submitter = std::thread::spawn(move || {
+        sender
+            .send(invoke(
+                &path,
+                "job",
+                &json!({"action":"submit","plan":plan}),
+            ))
+            .ok();
+    });
+    let observed = receiver.recv_timeout(std::time::Duration::from_secs(5));
+    let finished_early = completed.exists();
+    // Always release our test worker, including on regression failure. No unknown
+    // production operation is cancelled or replayed by this disposable fixture.
+    std::fs::write(&release, "release").unwrap();
+    submitter.join().unwrap();
+    let first = observed
+        .expect("captured submit must reach EOF while worker is still waiting")
+        .unwrap();
+    assert!(
+        !finished_early,
+        "worker must still be waiting when capture closes"
+    );
+    assert_eq!(first["terminal"], false);
+    let terminal = invoke(
+        root.path(),
+        "job",
+        &json!({"action":"wait","job_id":"capture-eof","after":first["cursor"],"wait_ms":30000}),
+    )
+    .unwrap();
+    assert_eq!(terminal["status"], "succeeded");
+    assert_eq!(terminal["started_commands"], 1);
+}
+
+#[test]
 fn mailbox_cli_coalesces_progress_and_retains_a_failed_result() {
     let t = tempfile::tempdir().unwrap();
     for n in 0..3 {
