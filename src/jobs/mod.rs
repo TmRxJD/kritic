@@ -1,4 +1,5 @@
 //! Opt-in, once-only command jobs. Observation never starts or replays commands.
+mod launch;
 mod runtime;
 pub(crate) mod store;
 #[cfg(test)]
