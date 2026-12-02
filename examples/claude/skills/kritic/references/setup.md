@@ -18,6 +18,28 @@ when the target, real requirements, credentials, paid/network disclosure or reso
 cannot be determined safely. Do not ask the user to invent a contract when the repository already
 defines the relevant acceptance commands and rules.
 
+## Verify the required test.15 companions
+
+1. Follow the matching package's [quickstart](../../../../../README.md#quickstart-install-the-minimum-then-choose-extras).
+   Keep both genuine skill folders in permanent locations. Use the release's
+   `integrations/wsnh/SKILL.md` and the Researcher archive pinned in the quickstart.
+   Verify the Researcher `SKILL.md` SHA-256 there before recording its file pin.
+2. With compatible Python, run `python -I -B integrations/wsnh/install.py --root /absolute/install-root --python /absolute/python`.
+   The JSON receipt's `root` identifies the installed `companion.py`, `validator.py`
+   and `plan.schema.json`. This installer installs the standalone bundle.
+3. Bind the Python executable, both actual `SKILL.md` files and the three installed
+   runtime files in `$KRITIC_HOME/companions.json` as described in
+   `docs/configuration.md#required-standalone-companions`. Use reviewed absolute
+   paths and SHA-256 file pins. A changed hash needs source and compatibility
+   review. Keep CI fixture authority outside end-user installations.
+4. Run `kritic doctor --base-dir <repo> --json` with the same home and executable
+   as MCP. Check companion verification first. A refused MCP startup needs local
+   repair before `status` is available through that connection. Already connected
+   sessions can still return diagnostic status.
+
+Core verification, project plugin discovery and host hook enrollment each have
+their own setup. The Python probe verifies the WSNH protocol without a model.
+
 ## Start with scope and effective configuration
 
 1. Resolve the actual repository root from the current task/tool request. Do not use the skill's
@@ -89,11 +111,12 @@ documentation when a tool supports an explicit path override. Install only relev
 | `staleness_critic` | `capabilities.staleness=true`; derive `.kritic/test-contracts.toml` from real canonical owners, explicit test corpus and reviewed input/test hashes. `kritic staleness --schema` is authoritative. `sync` is dry-run; `sync --write` projects only declared JSON fixtures. Never auto-bless review hashes or rewrite assertions to match broken code. See `docs/staleness.md`. |
 | `invariant_critic` | `capabilities.invariants=true`; use the same test-contract manifest to declare key boundaries, rationale/failure behavior, release guards and mapped negative-test bindings. Textual presence is not proof that a guard executes or an invariant is sensible. Run real negative cases and independently review them. See `docs/staleness.md`. |
 | `repository_critic` | Git plus relevant `.kritic/repository.toml` rules; `capabilities.repository=true`. Choose focused/broad/atomic deliberately. Hook installation is separate; preserve existing hooks and staged work. |
-| `builder_critic` | With `capabilities.repository=true`, use `kritic builder schema`. Supply a tracked Rust corpus and a proposed API contract or staged change. Review its source evidence. |
-| `focus_critic` | With `capabilities.focus=true`, use `kritic focus schema`. Pin the original goal, applicable feedback, and a bounded observation window. Local model analysis is optional. |
-| `config_critic` | With `capabilities.config=true`, use `kritic config-critic schema`. Declare the typed resolver and bounded corpus. Compare independently pinned producer evidence. |
-| `architecture_critic`, `compartment_activate`, `architecture_trace` | With `capabilities.architecture=true`, declare a bounded corpus and exact resource bindings in `.kritic/ungrep.toml`. Refresh source-pinned memory with `kritic ungrep` before activating compartments or tracing exact symbols. |
-| `continuity_critic` | With `capabilities.architecture=true`, supply a repository-relative path and a unique anchor or one-based line. Pin the source hash when continuing a prior edit. |
+| `builder_critic` | With `capabilities.repository=true`, use `kritic builder schema`. Run `kritic builder review --request /absolute/request.json` with a tracked Rust corpus and a proposed API contract or staged change. Review its source evidence. |
+| `focus_critic` | With `capabilities.focus=true`, use `kritic focus schema`. Run `kritic focus check --request focus-request.json` with the original goal, applicable feedback and bounded observations. Local model analysis is optional. |
+| `config_critic` | With `capabilities.config=true`, use `kritic config-critic schema`. Run `kritic config-critic review --request /absolute/request.json` with the typed resolver and bounded corpus. Compare independently pinned producer evidence. |
+| `architecture_critic`, `compartment_activate`, `architecture_trace` | With `capabilities.architecture=true`, declare an exact corpus in `.kritic/ungrep.toml` and a full current applied Researcher/WSNH plan (default `.kritic/research.json`). Run `kritic ungrep --base-dir /absolute/project` before activating compartments or tracing exact symbols. |
+| `continuity_critic` | With `capabilities.architecture=true`, supply a repository-relative path and a unique anchor or one-based line. Pin the source hash when continuing a prior edit. CLI `kritic ungrep --base-dir /absolute/project continuity --path README.md --line 12`. |
+| `kritic pipeline` | CLI only. Run `kritic pipeline schema` and `kritic pipeline validate --request /absolute/request.json`. Submission needs verified companions, the operator's `$KRITIC_HOME/pipeline-policy.json` and current applied Ungrep context. Execution also needs a pinned plan, typed project memory, an allowlist and real applicable gates. See `docs/pipeline.md` and `docs/pipeline-execution.md`. |
 | `feature_metrics` | Inspect `telemetry.level`, `dropped`, and `write_errors` before interpreting retained content-free telemetry. Measured bytes do not establish token savings. |
 | `cli_run` | Supply `program`, `args`, and a workspace `cwd` for a structured shell-free invocation. Check the resolved invocation with `dry_run=true` if needed. Git writes still require a declared repository scope. |
 | `workflow_discover`, `workflow_run` | Set `capabilities.git_ci=true` and reconnect the MCP client. Install Git for checkout evidence. Install and authenticate `gh` for live GitHub PR and check evidence. Discover `git_ci_snapshot` for its exact input schema, then pass the target `cwd` in `arguments`. |

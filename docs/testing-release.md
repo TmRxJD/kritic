@@ -1,4 +1,42 @@
-# Test-release protocol
+# Test.15 release protocol
+
+Evaluate Kritic and its skill on scoped real work. Independently verify findings
+with current source, raw execution evidence and the user's acceptance criteria.
+Record false positives, false negatives and cases where the tools could only
+report a gap. Reproduce a confirmed Kritic defect before a focused upstream fix.
+
+## Fresh installation acceptance
+
+1. Match the tag, `kritic --version`, `SOURCE-REVISION.txt`, `RELEASE-MANIFEST.json`
+   and archive hash from `SHA256SUMS`. Run from a freshly extracted Windows package
+   with optional models disabled.
+2. Follow the [quickstart](../README.md#quickstart-install-the-minimum-then-choose-extras).
+   Verify Python, genuine WSNH and Researcher skills, the standalone runtime and
+   reviewed hashes in `$KRITIC_HOME/companions.json`. Check `kritic doctor` and
+   perform real MCP initialization and tool discovery. CI fixtures exercise
+   bootstrap with synthetic authority. End-user smoke tests use genuine companions.
+3. Run a small actual validator through `artifact_validate(use_model=false)` and
+   inspect command evidence. Report missing configuration and skipped checks
+   alongside the result.
+4. Exercise relevant [Focus](focus-critic.md), [Builder](builder-critic.md) or
+   [Config](config-critic.md) routes with scoped real observations. For
+   [Ungrep/ACS](ungrep.md), verify the applied Researcher plan and full declared
+   inventory, then check activation, exact-symbol trace or source continuity.
+   For the [CLI pipeline](pipeline.md), retain intake, stage receipts and final
+   evidence. A successful validation or inspection call can still describe a
+   refused or incomplete job.
+
+## Archived Tower Simulator canary
+
+The earlier test.15 canary used an isolated, four-file archived Tower Simulator
+projection with local companions and model annotation disabled. It exercised
+archive bindings, request validation, retained intake and refusal controls. It
+reached a terminal context refusal before normalization and execution. Ungrep
+reported `Relationship index refuses duplicate observation IDs`. Requalify
+positive results on the exact build being distributed and retain the failed
+case. Live Tower deployment, executable pipeline admission, paired Config
+producer parity and native Focus acknowledgement each require separate evidence.
+Record which observations apply to which binary and source revision.
 
 Test.13 adds the `kev-tools` companion MCP executable, opt-in version/provenance
 selection and shared Codex/Claude/Hermes worktree scope coordination. Both Windows
@@ -61,7 +99,8 @@ its checks passed; compare the executable hash with that manifest before using i
 
 This is a standalone Windows test executable, not the published release ZIP or a complete
 optional-harness package. Use configuration/examples from the matching source revision and
-the [installation guide](getting-started.md); the core needs no Rust installation, model or GPU.
+the [quickstart](../README.md#quickstart-install-the-minimum-then-choose-extras). The core
+requires verified local companions. Rust, a model and a GPU are optional for the prebuilt binary.
 For example, the hash can be checked with `Get-FileHash .\kritic.exe -Algorithm SHA256`.
 Keep an existing working executable/configuration until the replacement has passed `doctor`
 and an actual MCP initialization/tool-discovery test in your client.

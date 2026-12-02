@@ -8,10 +8,10 @@ description: >
   Kritic testing, scoped-commit and code-organization reviews, or optional framing review when
   debugging stalls or repeated fixes fail. Deterministic checks are default;
   local/cloud critics are optional.
-  Inspect available tools before use. No GPU or separate model/API is required.
+  Verify WSNH and Researcher companions before use. GPU and separate model/API are optional.
 ---
 
-# TEST RELEASE — test Kritic's viability; do not inherently trust its critics
+# Test.15 evaluates Kritic on real work
 
 Your primary Kritic responsibility in this test release is to evaluate whether the skill and
 tools work correctly and usefully. Independently validate critic claims against source, real
@@ -121,7 +121,7 @@ restart sessions without an explicit user request or an explicitly enrolled poli
 
 ### Setup is the agent's responsibility
 
-Test.14 optionally exposes `prompt_critic` and `kritic prompt` for explicitly
+The opt-in prompt intake workflow exposes `prompt_critic` and `kritic prompt` for explicitly
 enrolled prompt intake, separate from end-of-task implementation review. Keep the
 original user's text authoritative; a model brief cannot change scope, permissions
 or acceptance criteria. Review exact source mappings and rejected literals; never
@@ -129,6 +129,12 @@ claim semantic equivalence from a score. Hooks may add supplementary context, ne
 silently replace user instructions or block ordinary work on model failure. Local
 Qwen, explicit cloud APIs and official Codex CLI login are selected independently;
 no automatic cloud disclosure or credential scraping. See `docs/prompt-pipeline.md`.
+
+Before connecting MCP on test.15, verify the standalone WSNH v1 runtime and
+genuine WSNH and Researcher skill files with `kritic doctor`. Operational CLI
+commands and MCP startup require `$KRITIC_HOME/companions.json` with reviewed
+absolute local paths and SHA-256 pins. Use the packaged Windows quickstart and
+[setup and recovery](references/setup.md) for the exact commands.
 
 At first project review or after a setup failure, resolve the actual target repository and inspect
 `status(start=false, base_dir=repo)` when supported. For absent tools, missing manifests,
@@ -142,6 +148,13 @@ Preserve uncovered clauses and unrun checks as unverified; rerun after repair. A
 genuinely missing scope, requirements, credentials or resource authorization. Do not enable
 irrelevant critics, install models, alter shared GPU/services or execute arbitrary commands
 just to make the tool surface green. Configuration/binary changes need MCP reconnection.
+Use Focus for a bounded window against the original goal, Builder for tracked
+Rust and its staged changes, or Config for the actual loader and paired consumer
+evidence. Ungrep activates or traces explicit ACS compartments backed by applied
+Researcher evidence. Continuity checks conventions around a pinned source locator.
+The governed pipeline needs current project context and an operator policy before
+submission. See the [setup reference](references/setup.md) for CLI and MCP entry points.
+
 Reuse that setup plan while project/binary/configuration are unchanged; ordinary status calls
 need no base_dir. Do not fetch every critic's setup matrix before each tool call.
 

@@ -1,30 +1,20 @@
 # Kritic
 
-Test.14 includes an opt-in [prompt intake pipeline](docs/prompt-pipeline.md):
-small local Qwen, explicit cloud APIs or an existing official Codex login can propose
-an actionable brief while retaining the original user's intent and authority.
-Native hooks add advisory context; a full task manager and direct OAuth login are
-separate capabilities. Enable only the stages and providers you intend to use.
+**v0.5.0-test.15 evaluates Kritic itself on real software work.** Try the
+companion setup, then exercise a small real task with the relevant critic. Verify
+each finding against current source, execution output and the user's acceptance
+criteria. Reproduce Kritic defects independently and retain evidence for a focused
+upstream fix. Critic output cannot authorize a change or establish task completion.
 
-**Governance, verification and review for AI-assisted software work. No GPU required.**
-
-Kritic is an experimental, repository-owned governance system for coding agents. It helps you turn
-project expectations into explicit contracts, collect evidence about the work, enforce selected
-repository policies, and notice when tests, assumptions or maintenance needs have drifted.
-It covers code, tests, UI/UX, debugging, dependencies and resources through a shared review workflow.
-
-Your existing agent does the reasoning. Kritic supplies a **skill, a Rust MCP server, standalone
-CLI checks, and repository configuration**. Use it with Codex, local Work, Cursor, Claude Code,
-Hermes or another compatible client. The default workflow needs no local model, separate LLM API
-account or dedicated GPU. Optional local/cloud reviewers can provide additional judgments.
-
-> **Test release: test the system, not just your project.** Agents must independently validate
-> critic findings and evidence, reproduce Kritic defects, fix them with regression coverage and
-> contribute a PR. A critic's approval never grants permission to ship or proves the work is complete.
+Kritic supplies a skill, a Rust MCP server, standalone CLI checks and repository
+configuration. Use it with Codex, local Work, Cursor, Claude Code, Hermes or another
+compatible client. Operational Kritic requires Python and verified WSNH and
+Researcher companions. A dedicated GPU, local model and separate LLM API account
+are optional.
 
 [Get started](#quickstart-install-the-minimum-then-choose-extras) ·
 [Choose capabilities](#choose-your-capabilities) · [Hardware](#what-your-hardware-can-run) ·
-[Client setup](docs/clients.md) · [Test release](https://github.com/TmRxJD/kritic/releases/tag/v0.5.0-test.14)
+[Client setup](docs/clients.md) · [Test-release protocol](docs/testing-release.md) · [Release downloads](https://github.com/TmRxJD/kritic/releases)
 
 ## What Kritic governs
 
@@ -72,40 +62,89 @@ flowchart LR
 
 ## Quickstart: install the minimum, then choose extras
 
-**Windows x86-64 is the full tested distribution.** The Apple Silicon archive contains the CLI filter and Kev Tools provenance/worktree companion; the full Kritic MCP server requires a source build on Mac. Start without models and add only relevant tools.
+**Windows x86-64** is the full prebuilt distribution. The Apple Silicon archive
+ships the filter and Kev Tools companions. Build the full Kritic server from the
+matching source on macOS. [Source installation](docs/getting-started.md#install-from-source-and-configure).
 
-1. Download the Windows ZIP from [v0.5.0-test.14](https://github.com/TmRxJD/kritic/releases/tag/v0.5.0-test.14),
-   verify it against the release's `SHA256SUMS`, and extract it into a persistent location.
-   The ZIP includes `kritic.exe`, `kev.exe`, `kev-filter.exe`, the skill, examples, documentation and optional desktop harness.
-   Install the [Microsoft Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
-   if absent. The minimum setup needs no Rust, Python, Node, Ollama, model or separate API key.
-2. In PowerShell, open the extracted `kritic` folder and use the fresh-install commands below.
-   **For an existing installation, back up and merge settings; do not overwrite its configuration.**
-3. Connect **both the MCP server and the skill** using the supplied
-   [Codex/local Work, Cursor, Claude Code or Hermes instructions](docs/clients.md).
-   Installing one does not install the other. Restart the MCP connection after changing its
-   executable or global configuration.
-4. Ask your agent to call `status(start=false, base_dir=<actual repository>)`, follow the
-   returned setup guidance, then review a small real change with `artifact_validate(use_model=false)`
-   and a meaningful project validator. Status alone is not a completed review.
+1. Download `kritic-windows-x86_64-test.zip` for `v0.5.0-test.15` from the
+   [release downloads](https://github.com/TmRxJD/kritic/releases). Verify the archive
+   with `Get-FileHash .\kritic-windows-x86_64-test.zip -Algorithm SHA256` against the
+   release's `SHA256SUMS`, extract to a permanent location, and check
+   `.\bin\kritic.exe --version` and `RELEASE-MANIFEST.json`. Install Python 3.11+
+   and the [Microsoft Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
+   if needed.
+2. Use the WSNH v1 skill supplied with this release and the
+   [Researcher source archive](https://codeload.github.com/TmRxJD/researcher/zip/eb5e772adf98a2dad7f860120748ba27c62a7cbb)
+   at revision `eb5e772adf98a2dad7f860120748ba27c62a7cbb`. Review both and keep the
+   complete skill folders, including their `references/`, in permanent locations
+   available to your agent. The packaged WSNH skill is `integrations/wsnh/SKILL.md`.
+   Its standalone runtime is in the same folder. The commands below verify the
+   extracted Researcher `SKILL.md` against the pinned SHA-256 before binding it.
+3. Open PowerShell in the extracted `kritic` folder. These fresh-install commands
+   install the standalone runtime and bind the actual skill and runtime files.
+   Existing installations should use their current `KRITIC_HOME` and merge reviewed
+   changes while preserving backend settings.
 
-```powershell
+~~~powershell
 $env:KRITIC_HOME = (Resolve-Path .).Path
-# Fresh install only. Preserve an existing kritic.toml instead of replacing it.
-if (Test-Path .\kritic.toml) { throw "Existing config: preserve it and merge selected settings." }
+$manifestPath = Join-Path $env:KRITIC_HOME 'companions.json'
+if ((Test-Path .\kritic.toml) -or (Test-Path -LiteralPath $manifestPath)) {
+    throw 'Existing configuration. Review and merge it before continuing.'
+}
+$python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+& $python --version
+$wsnhSkill = Read-Host 'Absolute path to your reviewed WSNH SKILL.md'
+$researcherSkill = Read-Host 'Absolute path to your reviewed Researcher SKILL.md'
+
+function New-KriticPin($FilePath) {
+    $absolute = (Resolve-Path -LiteralPath $FilePath -ErrorAction Stop).Path
+    @{ path = $absolute; sha256 = (Get-FileHash -LiteralPath $absolute -Algorithm SHA256).Hash.ToLowerInvariant() }
+}
+
+$wsnhPin = New-KriticPin $wsnhSkill
+$researcherPin = New-KriticPin $researcherSkill
+$expectedResearcherSha256 = 'b8ad1cf598f6b765152f0743978169793d43afed37d40025cce2b7a7efed459b'
+if ($researcherPin.sha256 -ne $expectedResearcherSha256) {
+    throw "Researcher SKILL.md SHA-256 mismatch. Expected $expectedResearcherSha256. Got $($researcherPin.sha256). Extract the pinned source archive again."
+}
+$installJson = & $python -I -B .\integrations\wsnh\install.py --root (Join-Path $env:KRITIC_HOME 'wsnh') --python $python
+if ($LASTEXITCODE -ne 0) { throw 'WSNH installation failed.' }
+$bundle = $installJson | ConvertFrom-Json
+$companions = @{
+    version = 1
+    wsnh_contract = 1
+    researcher_contract = 1
+    python = $python
+    wsnh = @{
+        skill = $wsnhPin
+        companion = (New-KriticPin (Join-Path $bundle.root 'companion.py'))
+        validator = (New-KriticPin (Join-Path $bundle.root 'validator.py'))
+        schema = (New-KriticPin (Join-Path $bundle.root 'plan.schema.json'))
+    }
+    researcher = @{ skill = $researcherPin }
+}
+[IO.File]::WriteAllText($manifestPath, ($companions | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
 Copy-Item .\examples\profiles\minimal.toml .\kritic.toml
 .\bin\kritic.exe setup --yes --backend off --no-vision --no-harness --no-scanners --no-register
 .\bin\kritic.exe doctor
-```
+~~~
 
-The minimal profile exposes artifact/work-contract checks, native resource/hygiene checks and
-utilities. Other capability groups are deliberately hidden. Installing a dependency does not
-expose its tools; enabling a capability does not install its dependencies.
+4. Connect **both the MCP server and the Kritic skill**, then reconnect the client
+   after changes to the executable or configuration. MCP and the shell must point
+   at the same `KRITIC_HOME`. The Kritic skill is in `examples/claude/skills/kritic/`.
+   [Client setup](docs/clients.md).
+5. Ask the agent to call `status(start=false, base_dir=<actual repository>)` and
+   run `artifact_validate(use_model=false)` with the changed paths and a
+   meaningful project validator. Inspect which commands ran and what they covered.
 
-If a critic cannot collect evidence, use [agent setup and recovery](docs/agent-setup.md).
-`doctor --base-dir <repo> --json` and project-scoped status explain what to configure.
-Missing project contracts should be derived from the repository's actual rules, not copied as
-all-passing templates. Disabled irrelevant tools are expected.
+The minimal profile exposes artifact/work-contract checks, native resource/hygiene
+checks and utilities. If companion verification fails, inspect
+`doctor --base-dir <repo> --json` and the setup guide. A connected MCP session can
+still return diagnostic status. Derive missing project contracts from real
+repository rules and acceptance commands.
+
+[Companion contract and recovery](docs/configuration.md#required-standalone-companions) ·
+[Agent setup](docs/agent-setup.md).
 
 ## Filter noisy command output
 
@@ -170,6 +209,26 @@ For every deterministic row, leave `[review].backend` and `[vision].backend` set
 | **Review history** | `history=true`; explicit reports, inputs and private storage | Record/list/compare snapshots and export a separate low-trust jcode-format file. No automatic indexing or live jcode integration. [Guide](docs/memory-adapter.md). |
 | **Project plugins / maps** | `plugins=true` / `domain_maps=true`; relevant project evaluator and dependencies | Explicit repository checks or Beat Saber structural/heuristic evaluation. [Plugins](docs/plugins.md), [maps](docs/tools.md). |
 | **Additional model opinions** | Explicit text/vision backend and compatible provider/model | Text criticism, screenshot review, model novice or context helpers. Separate installation/credentials are optional. [Reviewers](#optional-cloud-or-local-review). |
+
+### Try a test.15 workflow
+
+| Workflow | CLI and prerequisites |
+|---|---|
+| **Focus** | `kritic focus schema` and `kritic focus check --request focus-request.json` compare the original goal and applicable feedback against a bounded observation window. Enable `focus=true` for MCP `focus_critic`. Native advisory delivery requires an enrolled actor and observed acknowledgement. [Focus](docs/focus-critic.md). |
+| **Builder** | `kritic builder schema` and `kritic builder review --request /absolute/request.json` review a proposed API against a tracked Rust corpus or inspect the exact staged change. Enable `repository=true` for MCP `builder_critic`. [Builder](docs/builder-critic.md). |
+| **Config** | `kritic config-critic schema` and `kritic config-critic review --request /absolute/request.json` follow the actual loader using bounded declarations in `.kritic/repository.toml`. Paired parity requires evidence from both actual consumers. Enable `config=true` for MCP `config_critic`. [Config](docs/config-critic.md). |
+| **Ungrep and ACS** | Declare a bounded corpus in `.kritic/ungrep.toml` and a complete applied Researcher/WSNH plan at the configured path (default `.kritic/research.json`). Run `kritic ungrep --base-dir /absolute/project` to build current project context before using `activate --compartment NAME` or `trace --request trace.json`. Use `kritic ungrep --base-dir /absolute/project continuity --path README.md --line 12` for nearby conventions. Enable `architecture=true` for MCP. [Ungrep](docs/ungrep.md). |
+
+For the **governed local pipeline**, begin with `kritic pipeline schema` and
+`kritic pipeline validate --request /absolute/request.json`. Before submitting,
+the operator needs `$KRITIC_HOME/pipeline-policy.json`, a current Ungrep model made
+from the bounded applied corpus, and pins for the authority and original prompt.
+Run `kritic pipeline submit --request /absolute/request.json` after policy review.
+Follow the job with `kritic pipeline inspect JOB_ID` and `kritic pipeline result JOB_ID`.
+Execution also needs a pinned plan, typed project memory, the execution allowlist
+and applicable real gate adapters. Without executable policy work stops at
+authorization. Use the CLI. [Pipeline](docs/pipeline.md) ·
+[Execution setup and limits](docs/pipeline-execution.md).
 
 For fresh **deterministic** optional setup, include `--yes --backend off --no-vision --no-register`.
 Use `--no-scanners` when provisioning harness groups, or `--no-harness` when provisioning scanners.
