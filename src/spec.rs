@@ -705,6 +705,7 @@ macro_rules! builtin_specs {
     };
 }
 builtin_specs!(
+    "architecture_observation",
     "code_chunk",
     "code_change",
     "completeness",

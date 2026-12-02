@@ -1,0 +1,508 @@
+{
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "outcome": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 2000
+    },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 8,
+        "maxLength": 2000
+      },
+      "minItems": 1,
+      "maxItems": 64
+    },
+    "uncertainties": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "status": {
+            "enum": [
+              "open",
+              "resolved"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "question",
+          "status",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 16
+    },
+    "blocked": {
+      "type": "boolean"
+    },
+    "pins": {
+      "type": "object",
+      "minProperties": 2,
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[a-zA-Z0-9_.-]{1,64}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "authority": {
+      "type": "object",
+      "properties": {
+        "user_request": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "wsnh_skill": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "researcher": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "user_request",
+        "wsnh_skill"
+      ],
+      "additionalProperties": false
+    },
+    "external_dependencies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "minItems": 0,
+      "maxItems": 64
+    },
+    "reuse": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "enum": [
+              "internal",
+              "library",
+              "fork",
+              "port",
+              "adaptation",
+              "new"
+            ]
+          },
+          "decision": {
+            "enum": [
+              "selected",
+              "rejected"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "tier",
+          "decision",
+          "reason",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 6
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "enum": [
+              "deterministic",
+              "cli_run.task",
+              "ungrep",
+              "acs",
+              "continuity"
+            ]
+          },
+          "capability": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "disposition": {
+            "enum": [
+              "used",
+              "unavailable",
+              "not_applicable"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "research_evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "coverage": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "provider",
+          "capability",
+          "disposition",
+          "reason",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "impact": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "behavior": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "path",
+          "behavior",
+          "checks"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 64
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "command": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "id",
+          "command",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 64
+    },
+    "commit_plan": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 8,
+        "maxLength": 2000
+      },
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "framings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "outcome",
+              "contract",
+              "alternative"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "kind",
+          "text",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 3
+    },
+    "graph": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "target": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "relation": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "unresolved": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "relation",
+          "evidence",
+          "unresolved"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 64
+    },
+    "research": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "enum": [
+            "applied",
+            "not_applicable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2000
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "question": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2000
+        },
+        "corpus": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "source_route": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2000
+        },
+        "decisive_evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "reuse": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2000
+        },
+        "freshness": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2000
+        },
+        "uncertainty_questions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "minItems": 0,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "disposition",
+        "reason",
+        "evidence"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "outcome",
+    "constraints",
+    "uncertainties",
+    "blocked",
+    "pins",
+    "authority",
+    "external_dependencies",
+    "reuse",
+    "providers",
+    "impact",
+    "checks",
+    "commit_plan",
+    "framings",
+    "graph"
+  ],
+  "additionalProperties": false
+}

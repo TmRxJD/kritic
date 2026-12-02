@@ -121,3 +121,27 @@ compiler/module resolution and each large-file recommendation against cohesive o
 Kritic false positives with regressions; do not rename/move thousands of files, bulk-baseline
 debt or delete legitimate comments merely to reduce the totals. The initial run demonstrates
 inventory coverage and prioritization needs, not successful architecture enforcement.
+
+## Reusable builder conventions
+
+The optional [builder critic](builder-critic.md) reads this convention with the
+same source exclusions and snapshot as its function review.
+
+```toml
+[builder]
+owner = "src/indexing"
+format = "Use typed input fields and document defaults, units, errors, and a call example."
+examples = ["src/indexing/packed.rs"]
+```
+
+Use an existing repository owner and constructor examples. These values state
+the repository convention. The report's function locators provide observed code
+evidence for reviewing a suggested reuse or construction.
+
+## Configuration ownership
+
+The opt-in `[configuration]` section describes canonical config ownership, typed defaults,
+overrides and required consumers. It is read by the [configuration critic](config-critic.md).
+The project’s loader remains the authority for effective settings. A source audit reports
+candidate shadow definitions and bypasses. A paired audit additionally requires pinned evidence
+from each actual consumer. This section does not add a commit hook check.

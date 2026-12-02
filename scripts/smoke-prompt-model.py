@@ -284,6 +284,9 @@ def main():
         persist()
         config = args.work_dir / 'smoke.toml'
         config.write_text('[capabilities]\nprompts=true\n[prompt]\ntimeout_s=120\n', encoding='utf8')
+        # CI explicitly binds a test companion home. Keep all other ambient Kritic settings filtered.
+        if 'KRITIC_HOME' in os.environ:
+            env['KRITIC_HOME'] = os.environ['KRITIC_HOME']
         env.update(KRITIC_CONFIG=str(config), KRITIC_CAP_PROMPTS='true', KRITIC_PROMPT_MODEL=args.model,
                    KRITIC_PROMPT_TIMEOUT_S='120', KRITIC_OLLAMA_URL=base,
                    KRITIC_PROMPT_CLOUD_FORMAT='json_schema',

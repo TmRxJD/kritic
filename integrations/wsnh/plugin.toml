@@ -1,0 +1,10 @@
+name = "wsnh"
+description = "Validate pinned WSNH plans and manage explicit fresh producer execution"
+command = ["python", "-I", "integrations/wsnh/companion.py"]
+timeout_s = 330
+findings_advisory = false
+
+[input_schema]
+type = "object"
+required = ["request"]
+properties.request = { type = "object", description = "Plan admission or fresh_schema/fresh_prepare/fresh_execute/fresh_validate_receipt; strict explicit manifests and bounded durable receipts" }

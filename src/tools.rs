@@ -276,17 +276,60 @@ pub async fn load_files(paths: &[String], base_dir: Option<&str>) -> LoadedFiles
 
 // ------------------------------------------------------------------ git diff
 
-async fn git(base: &std::path::Path, args: &[&str], paths: &[String]) -> Result<String, String> {
-    let out = tokio::process::Command::new("git")
+/// Critic scoring needs text only: avoid running unrelated parser subprocesses while loading.
+/// Filesystem calls remain synchronous and their overruns are measured after returning.
+pub fn load_critic_files(
+    paths: &[String],
+    base_dir: Option<&str>,
+    request: &crate::critic::RequestContext,
+) -> Result<LoadedFiles, String> {
+    request.phase("load_files");
+    let (usable, skipped) = request.blocking(|| resolve_paths(paths, base_dir))?;
+    let mut files = Vec::new();
+    for path in usable {
+        let text = request
+            .blocking(|| read_lossy(&path))?
+            .map_err(|e| format!("critic file read failed: {e}"))?;
+        files.push((path.display().to_string(), text));
+    }
+    let missing = skipped
+        .iter()
+        .filter(|s| s.reason == "not found")
+        .map(|s| s.path.clone())
+        .collect();
+    Ok(LoadedFiles {
+        files,
+        checks: Vec::new(),
+        skipped,
+        missing,
+    })
+}
+
+async fn git(
+    base: &std::path::Path,
+    args: &[&str],
+    paths: &[String],
+    request: Option<&crate::critic::RequestContext>,
+) -> Result<String, String> {
+    let mut command = tokio::process::Command::new("git");
+    command
         .arg("-C")
         .arg(base)
         .args(args)
         .arg("--")
         .args(paths)
         .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .map_err(|e| format!("git not available: {e}"))?;
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let out = if let Some(request) = request {
+        request.command(&mut command).await?
+    } else {
+        command
+            .output()
+            .await
+            .map_err(|e| format!("git not available: {e}"))?
+    };
     if !out.status.success() {
         return Err(format!(
             "git {} failed: {}",
@@ -301,19 +344,59 @@ async fn git(base: &std::path::Path, args: &[&str], paths: &[String]) -> Result<
 /// new-file diffs. Untracked files go through the same filters as `paths` (binaries, vendored
 /// dirs, size limit).
 pub async fn git_diff(base_dir: Option<&str>, paths: &[String]) -> Result<String, String> {
+    git_diff_inner(base_dir, paths, None).await
+}
+
+pub async fn git_diff_with_request(
+    base_dir: Option<&str>,
+    paths: &[String],
+    request: &crate::critic::RequestContext,
+) -> Result<String, String> {
+    git_diff_inner(base_dir, paths, Some(request)).await
+}
+
+/// A caller-supplied diff is authoritative and bypasses both Git reads.
+pub async fn critic_diff_input(
+    diff: Option<String>,
+    base_dir: Option<&str>,
+    paths: &[String],
+    request: &crate::critic::RequestContext,
+) -> Result<String, String> {
+    match diff {
+        Some(diff) => {
+            request.check()?;
+            Ok(diff)
+        }
+        None => git_diff_with_request(base_dir, paths, request).await,
+    }
+}
+
+async fn git_diff_inner(
+    base_dir: Option<&str>,
+    paths: &[String],
+    request: Option<&crate::critic::RequestContext>,
+) -> Result<String, String> {
     let base = base_dir
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    if let Some(request) = request {
+        request.phase("git_diff");
+    }
     let mut diff = git(
         &base,
         &["diff", "HEAD", "--no-color", "--no-ext-diff", "-U3"],
         paths,
+        request,
     )
     .await?;
+    if let Some(request) = request {
+        request.phase("git_untracked");
+    }
     let untracked = git(
         &base,
         &["ls-files", "--others", "--exclude-standard"],
         paths,
+        request,
     )
     .await?;
     let names: Vec<String> = untracked
@@ -321,12 +404,32 @@ pub async fn git_diff(base_dir: Option<&str>, paths: &[String]) -> Result<String
         .filter(|l| !l.trim().is_empty())
         .map(String::from)
         .collect();
-    let (usable, _) = resolve_paths(&names, base.to_str());
+    if let Some(request) = request {
+        request.phase("load_untracked");
+    }
+    let resolve = || resolve_paths(&names, base.to_str());
+    let (usable, _) = if let Some(request) = request {
+        request.blocking(resolve)?
+    } else {
+        resolve()
+    };
     // resolve_paths canonicalizes, so strip the canonical base: a short-name base
     // (C:\Users\RUNNER~1\...) never prefixes the long-name paths of the files under it.
-    let canon_base = crate::files::dunce_canonical(&base);
+    let canonical = || crate::files::dunce_canonical(&base);
+    let canon_base = if let Some(request) = request {
+        request.blocking(canonical)?
+    } else {
+        canonical()
+    };
     for p in usable {
-        let Ok(text) = read_lossy(&p) else { continue };
+        let read = || read_lossy(&p);
+        let Ok(text) = (if let Some(request) = request {
+            request.blocking(read)?
+        } else {
+            read()
+        }) else {
+            continue;
+        };
         let rel = p
             .strip_prefix(&canon_base)
             .or_else(|_| p.strip_prefix(&base))
@@ -343,6 +446,9 @@ pub async fn git_diff(base_dir: Option<&str>, paths: &[String]) -> Result<String
             diff.push_str(l);
             diff.push('\n');
         }
+    }
+    if let Some(request) = request {
+        request.check()?;
     }
     Ok(diff)
 }
@@ -498,6 +604,7 @@ pub async fn artifact_validate<D: Decider>(
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct StatusResult {
     pub tool: String,
+    pub feature_telemetry: Value,
     pub capabilities: BTreeMap<String, bool>,
     pub enabled_tools: Vec<String>,
     pub cloud_provider: String,
@@ -575,6 +682,7 @@ pub async fn status(k: &KevClient, start: bool) -> StatusResult {
     };
     let decision_model = resolved.as_ref().ok().map(|b| k.model_for(b).to_string());
     StatusResult {
+        feature_telemetry: json!({"level":cfg.telemetry_level,"live_health":"MCP status adds process-local health; CLI configuration is not proof of retained telemetry"}),
         tool: "status".into(),
         capabilities: cfg.capabilities.clone(),
         enabled_tools: crate::config::TOOL_NAMES
@@ -679,18 +787,25 @@ pub const MAX_ITEMS: usize = 25;
 /// Append one JSON line per call. Never fails the tool.
 pub fn audit(cfg: &Config, tool: &str, result: &impl Serialize) {
     let v = serde_json::to_value(result).unwrap_or(Value::Null);
+    crate::telemetry::stage(tool, "audit", &v);
     let pick = |k: &str| v.get(k).cloned().unwrap_or(Value::Null);
     let rec = json!({
         "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         "tool": tool,
         "kev_ok": pick("kev_ok"),
         "approval": pick("approval"),
-        "error": pick("error"),
+        "error_present": v.get("error").is_some_and(|e| !e.is_null()),
         "correctness": pick("correctness"),
         "completeness": pick("completeness"),
         "quality": pick("quality"),
-        "suggestion": pick("suggestion"),
         "latency_ms": pick("latency_ms"),
+        "mode": pick("mode"),
+        "success": pick("success"),
+        "exit_code": pick("exit_code"),
+        "duration_ms": pick("duration_ms"),
+        "request": pick("request"),
+        "returned_output_chars": pick("returned_output_chars"),
+        "evidence_dir": pick("evidence_dir"),
     });
     let path = &cfg.log_path;
     if let Some(dir) = path.parent() {

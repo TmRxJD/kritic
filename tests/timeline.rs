@@ -1,3 +1,4 @@
+mod support;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -5,7 +6,13 @@ use std::{
 };
 
 fn run(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Output {
+    let home = tempfile::tempdir().unwrap();
+    support::companion_home(home.path());
     let mut command = Command::new(program);
+    command
+        .env("KRITIC_HOME", home.path())
+        .env("KRITIC_BACKEND", "off")
+        .env("KRITIC_KEV_BACKEND", "off");
     command.args(args);
     #[cfg(windows)]
     {

@@ -46,7 +46,7 @@
 # token_budget = 2900                           # KRITIC_TOKEN_BUDGET: rows x tokens per laya batch (latency cliff above ~3.7k)
 # max_seq_tokens = 2048                         # KRITIC_MAX_SEQ_TOKENS
 # request_s = 60                                # KRITIC_KEV_REQUEST_S: one request; recovery never stops externally managed laya
-# critic_deadline_s = 600                       # KRITIC_CRITIC_DEADLINE_S: a whole critic pass returns what it has after this
+# critic_deadline_s = 240                       # KRITIC_CRITIC_DEADLINE_S: leave response headroom below common 300s MCP limits
 # Optional second Kev service for the vision GPU while its lane is idle. Kritic stops it
 # before vision work and after the idle timeout. Unset to use only laya_url. Commands are
 # explicit process-control capabilities; leave them empty unless this host setup is reviewed.
@@ -138,12 +138,21 @@
 # log = "~/.kritic/logs/calls.jsonl"            # KRITIC_LOG: audit log; model_usage.jsonl and laya.log sit beside it
 # runs_dir = "~/.kritic/runs"                   # KRITIC_RUNS_DIR: screenshots and full results (full_result paths)
 
+[telemetry]
+# Bounded, content-free feature usage. See docs/feature-telemetry.md for coverage and loss reporting.
+# level = "features"                           # KRITIC_TELEMETRY_LEVEL: off, aggregate, features, stages
+# segment_bytes = 2000000                      # KRITIC_TELEMETRY_SEGMENT_BYTES: 16 KiB–16 MiB per segment
+# max_segments = 8                             # KRITIC_TELEMETRY_MAX_SEGMENTS: 1–64 per process; recording stops at the limit
+
 [tools]
 # MCP tools not offered to the client, applied after capability toggles.
 # Unknown names are config errors; disabled tools cannot be called through MCP.
 # disabled = []                       # KRITIC_DISABLED_TOOLS (comma-separated)
 
 [capabilities]
+# focus = false # KRITIC_CAP_FOCUS enables the advisory focus critic. See docs/focus-critic.md.
+# config = false # KRITIC_CAP_CONFIG enables the deterministic config critic. See docs/config-critic.md.
+# architecture = false # KRITIC_CAP_ARCHITECTURE: opt-in Ungrep memory, activation, continuity and scoped traces; docs/ungrep.md
 # prompts = false # KRITIC_CAP_PROMPTS: advisory prompt intake, separate opt-in
 # sessions = false # KRITIC_CAP_SESSIONS: review only; automatic lifecycle enrollment is separate.
 # staleness = false                            # KRITIC_CAP_STALENESS: model-free test/canonical-source audit; CLI works without enabling MCP

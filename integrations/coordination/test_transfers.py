@@ -22,7 +22,7 @@ class TransferTests(unittest.TestCase):
         path.write_bytes(json.dumps(value).encode())
         return {'path':str(path.resolve()),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
 
-    def setup_transfer(self, bind=True):
+    def setup_transfer(self, bind=True, ledger=None):
         source = declare(self.declaration('source',self.a,'src/a.txt'))
         self.dirty = self.a/'src/a.txt'
         self.dirty.write_text('valuable uncommitted progress\n',encoding='utf8')
@@ -31,6 +31,10 @@ class TransferTests(unittest.TestCase):
             'coverage_gaps':[],'findings':[],'worktree':str(self.a),'scope':['src/a.txt'],
             'handoff_path':handoff['path'],'handoff_sha256':handoff['sha256'],'resume_pins':[handoff],
             'workspace_revision':source['declaration']['declared_head'],'required_user_event_ids':['u1'],'required_fact_ids':['f1'],'required_fixture_ids':[]})
+        if ledger:
+            value = json.loads(Path(self.report['path']).read_text())
+            value['required_ledger_acknowledgements'] = ledger
+            self.report = self.pin(Path(self.report['path']),value)
         hook('codex','boundary',self.event('source',self.a))
         self.prepared = transfer({'phase':'prepare','host':'codex','session_id':'source','expected_generation':source['generation'],'handoff_report':self.report})
         if not bind:
@@ -51,6 +55,16 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.dirty.read_bytes(),before)
         self.assertEqual(hook('codex','pretool',self.event('fresh',self.a)),{})
         self.assertEqual(hook('codex','pretool',self.event('source',self.a))['hookSpecificOutput']['permissionDecision'],'deny')
+
+    def test_ids_alone_cannot_acknowledge_protected_ledger_content(self):
+        self.setup_transfer(ledger={'correction':'a'*64})
+        with self.assertRaisesRegex(ValueError,'ledger content acknowledgement'):
+            transfer(self.accept_request)
+        self.accept_request['accepted_ledger_acknowledgements'] = {'correction':'b'*64}
+        with self.assertRaisesRegex(ValueError,'ledger content acknowledgement'):
+            transfer(self.accept_request)
+        self.accept_request['accepted_ledger_acknowledgements'] = {'correction':'a'*64}
+        self.assertTrue(transfer(self.accept_request)['writer_transferred'])
 
     def test_source_close_and_reopen_cannot_reclaim_or_deadlock_successor(self):
         self.setup_transfer()

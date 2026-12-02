@@ -27,6 +27,7 @@ pub enum Host {
 #[serde(rename_all = "snake_case")]
 pub enum CaptureFormat {
     CodexJsonl,
+    CodexHookPrompt,
     ClaudeJsonl,
     HermesExport,
     NormalizedJsonl,
@@ -37,6 +38,9 @@ pub enum CaptureFormat {
 pub struct Capture {
     pub file: FileRef,
     pub format: CaptureFormat,
+    /// Explicit bound actor for a Codex child hook capture. Root can omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_actor: Option<String>,
     /// Completeness is a capture claim, not a semantic guarantee or signature.
     pub complete: bool,
     pub gaps: Vec<String>,
@@ -52,6 +56,14 @@ pub struct Policy {
     pub max_context_fraction: Option<f64>,
     pub context_window_tokens: Option<u64>,
     pub fresh_context_max_bytes: u64,
+    #[serde(default)]
+    pub max_model_responses: Option<u64>,
+    #[serde(default)]
+    pub max_tool_calls: Option<u64>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default)]
+    pub max_mean_context_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -68,6 +80,7 @@ pub struct Workspace {
 #[serde(rename_all = "snake_case")]
 pub enum FactKind {
     Requirement,
+    Feedback,
     Correction,
     Decision,
     Unfinished,
@@ -139,6 +152,9 @@ pub struct SessionCase {
     pub policy: Policy,
     pub facts: Vec<Fact>,
     pub fixtures: Vec<Fixture>,
+    /// Optional permanent task ledger, independently pinned from this session's summary.
+    #[serde(default)]
+    pub ledger: Option<FileRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -161,6 +177,9 @@ pub struct Handoff {
     pub next_step: String,
     pub uncertainties: Vec<String>,
     pub continuation_questions: Vec<String>,
+    /// Content hashes of the complete protected ledger items, not acknowledgement IDs alone.
+    #[serde(default)]
+    pub ledger_acknowledgements: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -177,4 +196,5 @@ pub struct CaptureData {
     pub context_input_tokens: Option<u64>,
     pub context_window_tokens: Option<u64>,
     pub gaps: Vec<String>,
+    pub usage: crate::usage::Usage,
 }

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
+mod process;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,15 @@ pub struct Script {
 
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 pub struct CliParams {
+    /// Local-model-owned read-only tool loop: a bounded goal, explicit corpus and budgets.
+    /// Use {"schema":true} for its deferred contract. Does not return each intermediate step to the frontier.
+    #[serde(default)]
+    pub task: Option<serde_json::Value>,
+    /// Optional command batch. Use {"schema":true} for its deferred contract; otherwise
+    /// {"commands":[{"id":"name","program":"rg","args":["pattern","src"]}]}.
+    /// Batch execution is handled by the server; do not combine with a single command.
+    #[serde(default)]
+    pub batch: Option<serde_json::Value>,
     /// Executable name or path, resolved on PATH/PATHEXT (`git`, `cargo`, `npm`). Not a shell: no pipes,
     /// redirects or globs. Mutually exclusive with `script`.
     #[serde(default)]
@@ -52,7 +62,7 @@ pub struct CliParams {
     /// Timeout in seconds (default 120, max 600). The process tree is killed on timeout.
     #[serde(default)]
     pub timeout_s: Option<u64>,
-    /// Max characters kept per stream (head and tail are kept). Default 20000.
+    /// Preview chars per stream, including clipping markers. MCP default 2000; raw evidence retained.
     #[serde(default)]
     pub max_output_chars: Option<usize>,
     /// Resolve and validate only; return the command line without running it.
@@ -84,6 +94,18 @@ pub struct CliResult {
     pub error: Option<String>,
     /// Always null: cli_run reports an outcome, it does not approve anything.
     pub approval: Option<bool>,
+    /// Persistent raw stdout/stderr, when called by the MCP server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_dir: Option<String>,
+    /// False if capture failed or exceeded the per-stream 16 MiB evidence limit.
+    pub capture_complete: bool,
+    /// True only after the operating system returned a process handle.
+    pub process_started: bool,
+    /// A process may have had effects but required post-spawn evidence was lost.
+    pub outcome_unknown: bool,
+    /// Exact durable admission receipt returned by the optional pre-spawn callback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_gate: Option<crate::pipeline::context::Pin>,
 }
 
 impl CliResult {
@@ -105,6 +127,11 @@ impl CliResult {
             dry_run: false,
             error: Some(error.into()),
             approval: None,
+            evidence_dir: None,
+            capture_complete: true,
+            process_started: false,
+            outcome_unknown: false,
+            launch_gate: None,
         }
     }
 }
@@ -124,6 +151,9 @@ const INLINE_FLAGS: &[&str] = &[
 
 /// Reject shapes that are a shell string in disguise. Returns a message telling the caller what to use.
 pub fn validate(p: &CliParams) -> Result<(), String> {
+    if p.batch.is_some() || p.task.is_some() {
+        return Err("batch requests must use the MCP cli_run dispatcher".into());
+    }
     match (&p.program, &p.script) {
         (Some(_), Some(_)) => return Err("give either `program` or `script`, not both".into()),
         (None, None) => return Err("give `program` (+ `args`) or `script` {language, code}".into()),
@@ -236,15 +266,95 @@ pub fn clip(s: &str, max: usize) -> (String, bool) {
     if n <= max {
         return (s.to_string(), false);
     }
-    let head = max * 2 / 3;
-    let tail = max - head;
+    const MARKER: &str = "\n…[output elided]…\n";
+    let marker_len = MARKER.chars().count();
+    if max <= marker_len {
+        return (s.chars().take(max).collect(), true);
+    }
+    let kept = max - marker_len;
+    let head = kept * 2 / 3;
+    let tail = kept - head;
     let h: String = s.chars().take(head).collect();
     let t: String = s.chars().skip(n - tail).collect();
-    (format!("{h}\n…[{} chars elided]…\n{t}", n - max), true)
+    (format!("{h}{MARKER}{t}"), true)
 }
 
 pub async fn run(p: CliParams) -> CliResult {
+    run_captured(p, None).await
+}
+
+/// Execute once, preserving bounded raw output before returning previews.
+/// Evidence must be permanent caller-owned storage; existing files are never overwritten.
+pub async fn run_captured(p: CliParams, evidence_dir: Option<&Path>) -> CliResult {
+    run_controlled(p, evidence_dir, None).await
+}
+
+/// Execute once with cooperative cancellation. The signal is observed by this
+/// runner, never interpreted as permission to retry an interrupted operation.
+pub async fn run_controlled(
+    p: CliParams,
+    evidence_dir: Option<&Path>,
+    cancel_file: Option<&Path>,
+) -> CliResult {
+    run_with_budget(p, evidence_dir, cancel_file, ExecutionBudget::Bounded).await
+}
+
+/// Only admitted durable jobs may outlive ordinary command deadlines. Explicit
+/// child limits still apply; observation never renews an execution deadline.
+#[derive(Clone, Copy)]
+pub(crate) enum ExecutionBudget {
+    Bounded,
+    Supervised(Option<tokio::time::Instant>),
+}
+
+/// Resolved top-level process identity, handed to the callback immediately before spawn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LaunchCommand {
+    pub id: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub evidence_dir: PathBuf,
+}
+/// A required callback for enrolled execution. Ordinary cli_run remains unenrolled.
+pub(crate) trait LaunchGate: Send + Sync {
+    fn check(
+        &self,
+        child: LaunchCommand,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<crate::pipeline::context::Pin, String>>
+                + Send
+                + '_,
+        >,
+    >;
+}
+
+pub(crate) async fn run_with_budget(
+    p: CliParams,
+    evidence_dir: Option<&Path>,
+    cancel_file: Option<&Path>,
+    budget: ExecutionBudget,
+) -> CliResult {
+    run_guarded(p, evidence_dir, cancel_file, budget, None).await
+}
+
+pub(crate) async fn run_guarded(
+    p: CliParams,
+    evidence_dir: Option<&Path>,
+    cancel_file: Option<&Path>,
+    budget: ExecutionBudget,
+    gate: Option<(&dyn LaunchGate, &str)>,
+) -> CliResult {
     let t0 = Instant::now();
+    if matches!(budget, ExecutionBudget::Supervised(_))
+        && (evidence_dir.is_none() || cancel_file.is_none())
+    {
+        return CliResult::failed(
+            "supervised execution requires durable job evidence and cancellation",
+        );
+    }
     if let Err(e) = validate(&p) {
         return CliResult::failed(e);
     }
@@ -252,8 +362,40 @@ pub async fn run(p: CliParams) -> CliResult {
         .max_output_chars
         .unwrap_or(DEFAULT_MAX_CHARS)
         .clamp(200, 400_000);
-    let timeout = Duration::from_secs(p.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S).min(MAX_TIMEOUT_S));
+    let entered = tokio::time::Instant::now();
+    let child_limit = p
+        .timeout_s
+        .map(|s| entered + Duration::from_secs(s.min(MAX_TIMEOUT_S)));
+    let deadline = match budget {
+        ExecutionBudget::Bounded => {
+            Some(child_limit.unwrap_or(entered + Duration::from_secs(DEFAULT_TIMEOUT_S)))
+        }
+        ExecutionBudget::Supervised(outer_deadline) => match (outer_deadline, child_limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        },
+    };
     let cwd = p.cwd.clone().map(PathBuf::from);
+    let capture_paths = if let Some(dir) = evidence_dir {
+        if let Err(error) = std::fs::create_dir_all(dir) {
+            return CliResult::failed(format!("create output evidence: {error}"));
+        }
+        let mut paths = Vec::new();
+        for name in ["stdout.txt", "stderr.txt"] {
+            let path = dir.join(name);
+            if let Err(error) = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                return CliResult::failed(format!("reserve output evidence: {error}"));
+            }
+            paths.push(path);
+        }
+        Some(paths)
+    } else {
+        None
+    };
     if let Some(c) = &cwd
         && !c.is_dir()
     {
@@ -296,6 +438,7 @@ pub async fn run(p: CliParams) -> CliResult {
     res.display = Some(display);
     res.cwd = cwd.as_ref().map(|c| c.display().to_string());
     res.dry_run = p.dry_run;
+    res.evidence_dir = evidence_dir.map(|p| p.display().to_string());
     if p.dry_run {
         res.ok = true;
         return res;
@@ -318,7 +461,60 @@ pub async fn run(p: CliParams) -> CliResult {
         cmd.env(k, v);
     }
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.creation_flags(
+        0x0800_0000
+            | if cancel_file.is_some() {
+                0x0000_0004
+            } else {
+                0
+            },
+    ); // suspend only contained jobs
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.as_std_mut().process_group(0);
+    }
+    if cancel_file.is_some_and(Path::exists) {
+        res.error = Some("cancelled before process start; command not executed".into());
+        return res;
+    }
+    if deadline.is_some_and(|limit| tokio::time::Instant::now() >= limit) {
+        res.timed_out = true;
+        res.error =
+            Some("execution deadline elapsed before process start; command not executed".into());
+        res.duration_ms = t0.elapsed().as_millis() as u64;
+        return res;
+    }
+    if let Some((gate, id)) = gate {
+        let child = match (cwd.as_ref(), evidence_dir) {
+            (Some(cwd), Some(dir)) => LaunchCommand {
+                id: id.into(),
+                program: resolved.clone(),
+                args: argv,
+                cwd: cwd.clone(),
+                evidence_dir: dir.to_path_buf(),
+            },
+            _ => return CliResult::failed("required launch callback lacks exact cwd/evidence"),
+        };
+        match gate.check(child).await {
+            Ok(pin) => res.launch_gate = Some(pin),
+            Err(error) => {
+                res.error = Some(format!(
+                    "command_gate_denied: {error}; command not executed"
+                ));
+                return res;
+            }
+        }
+        // Gate adapters can take time. A cancellation/deadline arriving during
+        // admission must still prevent the actual process from starting.
+        if cancel_file.is_some_and(Path::exists)
+            || deadline.is_some_and(|limit| tokio::time::Instant::now() >= limit)
+        {
+            res.error =
+                Some("cancelled or deadline elapsed during gate; command not executed".into());
+            return res;
+        }
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -327,6 +523,30 @@ pub async fn run(p: CliParams) -> CliResult {
             return res;
         }
     };
+    res.process_started = true;
+    let mut owned = match cancel_file
+        .map(|_| process::OwnedProcess::attach(&child, deadline))
+        .transpose()
+    {
+        Ok(owned) => owned,
+        Err(error) => {
+            let _ = child.kill().await;
+            res.timed_out = error.kind() == std::io::ErrorKind::TimedOut;
+            res.error = Some(format!(
+                "owned process admission failed before execution: {error}"
+            ));
+            return res;
+        }
+    };
+    if let Some(dir) = evidence_dir {
+        let record = serde_json::json!({"pid":child.id(),"program":resolved,"args":res.argv,"cwd":res.cwd,"launch_gate":res.launch_gate});
+        if let Err(error) = persist_start(&mut child, owned.as_mut(), dir, &record).await {
+            res.outcome_unknown = true;
+            res.capture_complete = false;
+            res.error = Some(error);
+            return res;
+        }
+    }
     if let (Some(text), Some(mut si)) = (p.stdin.clone(), child.stdin.take()) {
         tokio::spawn(async move {
             let _ = si.write_all(text.as_bytes()).await;
@@ -335,44 +555,96 @@ pub async fn run(p: CliParams) -> CliResult {
     }
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
-    let out_task = tokio::spawn(async move {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b).await;
-        b
-    });
-    let err_task = tokio::spawn(async move {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b).await;
-        b
-    });
-    let waited = tokio::time::timeout(timeout, child.wait()).await;
+    let out_path = capture_paths.as_ref().map(|p| p[0].clone());
+    let err_path = capture_paths.as_ref().map(|p| p[1].clone());
+    let mut out_task = CaptureTask(tokio::spawn(async move {
+        capture_stream(&mut so, out_path, max).await
+    }));
+    let mut err_task = CaptureTask(tokio::spawn(async move {
+        capture_stream(&mut se, err_path, max).await
+    }));
+    let waited = {
+        let root_wait = async {
+            match owned.as_mut() {
+                Some(owned) => owned.wait_root(&mut child).await,
+                None => child.wait().await.map(Some),
+            }
+        };
+        let wait = async {
+            match deadline {
+                Some(limit) => tokio::time::timeout_at(limit, root_wait)
+                    .await
+                    .map_err(|_| ()),
+                None => Ok(root_wait.await),
+            }
+        };
+        tokio::select! {
+            result = wait => Some(result),
+            () = cancellation(cancel_file) => None,
+        }
+    };
     match waited {
-        Ok(Ok(status)) => res.exit_code = status.code(),
-        Ok(Err(e)) => res.error = Some(format!("wait failed: {e}")),
-        Err(_) => {
+        Some(Ok(Ok(status))) => res.exit_code = status.and_then(|s| s.code()),
+        Some(Ok(Err(e))) => res.error = Some(format!("wait failed: {e}")),
+        None => {
+            if let Some(owned) = &mut owned {
+                let _ = owned.stop();
+            } else {
+                kill_tree(&mut child).await;
+            }
+            res.error = Some("cancelled; owned process cleanup attempted; side effects may have occurred; do not replay".into());
+        }
+        Some(Err(_)) => {
             res.timed_out = true;
-            kill_tree(&mut child).await;
-            res.error = Some(format!(
-                "timed out after {}s; process tree killed",
-                timeout.as_secs()
-            ));
+            if let Some(owned) = &mut owned {
+                let _ = owned.stop();
+            } else {
+                kill_tree(&mut child).await;
+            }
+            res.error = Some("timed out at execution deadline; process cleanup attempted; inspect external effects before any replay".into());
         }
     }
-    let grab = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
-    let so_s = grab(
-        tokio::time::timeout(Duration::from_secs(2), out_task)
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default(),
-    );
-    let se_s = grab(
-        tokio::time::timeout(Duration::from_secs(2), err_task)
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default(),
-    );
+    let capture = async {
+        tokio::join!(
+            collect_capture(&mut out_task.0),
+            collect_capture(&mut err_task.0)
+        )
+    };
+    tokio::pin!(capture);
+    let ((so_s, out_complete), (se_s, err_complete)) = tokio::select! {
+        result=&mut capture=>result,
+        ()=cancellation(cancel_file)=> {
+            let cleanup=owned.as_mut().and_then(|owned|owned.stop().err()).map(|e|format!("; cleanup failed: {e}")).unwrap_or_default();
+            if res.error.is_none(){res.error=Some(format!("cancelled during output capture; do not replay{cleanup}"));}
+            capture.await
+        }
+    };
+    if let Some(owned) = &mut owned
+        && let Err(error) = owned.stop()
+    {
+        res.error = Some(format!(
+            "owned descendant cleanup failed: {error}; do not replay"
+        ));
+    }
+    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+        Ok(Ok(status)) if !res.timed_out && res.error.is_none() => res.exit_code = status.code(),
+        Ok(Err(error)) => res.error = Some(format!("final process reap failed: {error}")),
+        Err(_) => {
+            res.error = Some(
+                "owned process did not reap after cleanup; external outcome unknown; do not replay"
+                    .into(),
+            )
+        }
+        _ => {}
+    }
+    res.capture_complete = out_complete && err_complete;
+    if !res.capture_complete {
+        let detail = "output capture incomplete (read/write failure, inherited pipe timeout, or 16 MiB stream limit); inspect retained evidence; do not rerun a mutation to recover output";
+        res.error = Some(match res.error {
+            Some(error) => format!("{error}; {detail}"),
+            None => detail.into(),
+        });
+    }
     (res.stdout, res.stdout_truncated) = clip(&so_s, max);
     (res.stderr, res.stderr_truncated) = clip(&se_s, max);
     res.ok = res.error.is_none();
@@ -380,15 +652,136 @@ pub async fn run(p: CliParams) -> CliResult {
     res
 }
 
+/// Containment is attached before this fallible write. On evidence failure the
+/// entire owned tree is stopped while its identity is still reserved, then reaped.
+async fn persist_start(
+    child: &mut tokio::process::Child,
+    owned: Option<&mut process::OwnedProcess>,
+    dir: &Path,
+    record: &serde_json::Value,
+) -> Result<(), String> {
+    if let Err(error) = crate::jobs::store::atomic_json(&dir.join("process-started.json"), record) {
+        let cleanup = match owned {
+            Some(owned) => owned.stop().err().map(|e| e.to_string()),
+            None => {
+                kill_tree(child).await;
+                None
+            }
+        };
+        let reap = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        return Err(format!(
+            "spawn receipt failed after process creation: {error}; owned cleanup={cleanup:?}, reap={reap:?}; effects may have occurred; never replay"
+        ));
+    }
+    Ok(())
+}
+
+async fn cancellation(path: Option<&Path>) {
+    let Some(path) = path else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    while !path.exists() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+struct CaptureTask(tokio::task::JoinHandle<(String, bool)>);
+
+impl Drop for CaptureTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn collect_capture(task: &mut tokio::task::JoinHandle<(String, bool)>) -> (String, bool) {
+    match tokio::time::timeout(Duration::from_secs(2), &mut *task).await {
+        Ok(Ok(result)) => result,
+        _ => {
+            task.abort();
+            (String::new(), false)
+        }
+    }
+}
+
+async fn capture_stream(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    path: Option<PathBuf>,
+    preview: usize,
+) -> (String, bool) {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let mut file = match path {
+        Some(path) => match tokio::fs::OpenOptions::new().write(true).open(path).await {
+            Ok(file) => Some(file),
+            Err(_) => return (String::new(), false),
+        },
+        None => None,
+    };
+    let keep = preview.saturating_mul(4).min(1_600_000);
+    let mut head = Vec::new();
+    let mut tail = std::collections::VecDeque::new();
+    let mut buffer = [0_u8; 8192];
+    let mut total = 0_usize;
+    let mut complete = true;
+    loop {
+        let n = match reader.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => {
+                complete = false;
+                break;
+            }
+        };
+        let saved = n.min(LIMIT.saturating_sub(total));
+        if let Some(file) = &mut file
+            && file.write_all(&buffer[..saved]).await.is_err()
+        {
+            complete = false;
+        }
+        total = total.saturating_add(n);
+        if total > LIMIT {
+            complete = false;
+        }
+        let take = n.min(keep.saturating_sub(head.len()));
+        head.extend_from_slice(&buffer[..take]);
+        for &byte in &buffer[take..n] {
+            tail.push_back(byte);
+            if tail.len() > keep {
+                tail.pop_front();
+            }
+        }
+    }
+    if let Some(file) = &mut file
+        && file.flush().await.is_err()
+    {
+        complete = false;
+    }
+    if total > head.len() + tail.len() {
+        head.extend_from_slice(b"\n...[output elided; inspect evidence]...\n");
+    }
+    head.extend(tail);
+    (String::from_utf8_lossy(&head).into_owned(), complete)
+}
+
+// Legacy CLI callers can intentionally launch a managed service. Only timeout
+// cleanup applies there; durable jobs use the stronger lifetime-owned guard.
 async fn kill_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: the still-unreaped child was started as this group's leader.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
     #[cfg(windows)]
     if let Some(pid) = child.id() {
-        let _ = tokio::process::Command::new("taskkill")
+        let mut command = tokio::process::Command::new("taskkill");
+        command
+            .creation_flags(0x0800_0000)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+            .stderr(Stdio::null());
+        let _ = tokio::time::timeout(Duration::from_secs(2), command.status()).await;
     }
     let _ = child.kill().await;
 }
@@ -396,6 +789,60 @@ async fn kill_tree(child: &mut tokio::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn spawn_receipt_write_failure_stops_already_running_owned_descendants() {
+        let root = tempfile::tempdir().unwrap();
+        let ready = root.path().join("descendant-ready");
+        let survived = root.path().join("descendant-survived");
+        let program = resolve(if cfg!(windows) { "python" } else { "python3" }).unwrap();
+        let descendant = format!(
+            "import time;from pathlib import Path;Path({:?}).write_text('ready');time.sleep(1);Path({:?}).write_text('survived')",
+            ready.display().to_string(),
+            survived.display().to_string()
+        );
+        let code = format!(
+            "import subprocess,sys,time;subprocess.Popen([sys.executable,'-c',{:?}],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));time.sleep(10)",
+            descendant
+        );
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(["-c", &code])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000 | 0x0000_0004);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.as_std_mut().process_group(0);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut owned = process::OwnedProcess::attach(&child, None).unwrap();
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            ready.exists(),
+            "prove descendant running before injected receipt failure"
+        );
+        std::fs::create_dir(root.path().join("process-started.json")).unwrap();
+        let record = serde_json::json!({"pid":child.id()});
+        let error = persist_start(&mut child, Some(&mut owned), root.path(), &record)
+            .await
+            .unwrap_err();
+        assert!(error.contains("spawn receipt failed after process creation"));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(
+            !survived.exists(),
+            "owned descendant escaped receipt-failure cleanup"
+        );
+    }
 
     fn prog(p: &str, a: &[&str]) -> CliParams {
         CliParams {
@@ -439,6 +886,58 @@ mod tests {
         let (c, t) = clip(&s, 60);
         assert!(t && c.starts_with("aaaa") && c.ends_with("bbbb") && c.contains("elided"));
         assert_eq!(clip("short", 60), ("short".to_string(), false));
+        for max in 0..80 {
+            assert!(clip(&"é".repeat(100), max).0.chars().count() <= max);
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_capture_is_bounded_persistent_and_does_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = CliParams {
+            max_output_chars: Some(200),
+            ..prog(
+                "python",
+                &[
+                    "-c",
+                    "import sys;sys.stdout.buffer.write(b'x'*(16*1024*1024+1))",
+                ],
+            )
+        };
+        let result = run_captured(params, Some(dir.path())).await;
+        assert!(!result.ok && !result.capture_complete);
+        assert!(
+            result
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("capture incomplete")
+        );
+        assert_eq!(
+            std::fs::metadata(dir.path().join("stdout.txt"))
+                .unwrap()
+                .len(),
+            16 * 1024 * 1024
+        );
+        assert!(result.stdout.chars().count() <= 200);
+        let before = std::fs::read(dir.path().join("stderr.txt")).unwrap();
+        let refused = run_captured(
+            prog("python", &["-c", "raise Exception('must not run')"]),
+            Some(dir.path()),
+        )
+        .await;
+        assert!(
+            !refused.ok
+                && refused
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("reserve output evidence")
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("stderr.txt")).unwrap(),
+            before
+        );
     }
 
     #[test]

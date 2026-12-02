@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "policy_ref": "operator:source-context-v1",
+  "authority_ref": "operator:inspect-source",
+  "original_prompt_sha256": "e35ece3f012167ae6e0b63006c316aa01d62a13a490e9c8c87c03eeb81f6fe42",
+  "root": "/absolute/project",
+  "compartments": ["pipeline"],
+  "context_max_bytes": 16000,
+  "contracts": [],
+  "known_failures": [],
+  "unknowns": [
+    "Illustrative configuration only: operator must select a real existing compartment and current verified Ungrep/Researcher corpus.",
+    "This configuration does not prove host authority or permit effectful dispatch."
+  ]
+}

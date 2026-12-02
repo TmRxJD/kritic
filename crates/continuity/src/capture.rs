@@ -1,6 +1,74 @@
-use crate::types::{CaptureData, CaptureFormat, Event, SessionCase};
+use crate::types::{CaptureData, CaptureFormat, Event, Host, SessionCase};
 use serde_json::Value;
 use std::collections::BTreeSet;
+
+/// Issuing thread and turn from a retained Codex command-hook envelope.
+/// The raw session ID names the root session shared by all its descendants.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CodexHookOccurrence<'a> {
+    pub thread: &'a str,
+    pub actor: String,
+    pub turn: &'a str,
+}
+
+impl<'a> CodexHookOccurrence<'a> {
+    /// Compare the declared issuing thread and actor. Root declarations can omit the actor.
+    pub fn matches(&self, thread: &str, actor: Option<&str>) -> bool {
+        self.thread == thread && Self::matches_actor(&self.actor, thread, actor)
+    }
+
+    /// With no explicit actor, only the enrolled root identity can match.
+    pub fn matches_actor(actual: &str, thread: &str, actor: Option<&str>) -> bool {
+        actor.map_or_else(
+            || actual.strip_prefix("root:") == Some(thread),
+            |expected| actual == expected,
+        )
+    }
+
+    /// Resolve and verify the identity projection written by the native adapter.
+    pub fn from_focus_receipt(event: &'a Value) -> Option<Self> {
+        let name = event["hook_event_name"].as_str()?;
+        if !matches!(name, "UserPromptSubmit" | "Stop" | "SubagentStop")
+            || event.get("thread_id").is_some()
+        {
+            return None;
+        }
+        let session = hook_key(&event["session_id"])?;
+        let turn = hook_key(&event["turn_id"])?;
+        let (thread, actor) =
+            if event.get("agent_id").is_some() || event.get("agent_type").is_some() {
+                let agent = hook_key(&event["agent_id"])?;
+                if name == "Stop" || agent == session || event["agent_type"].as_str()?.is_empty() {
+                    return None;
+                }
+                (agent, format!("subagent:{session}:{agent}"))
+            } else {
+                if name == "SubagentStop" {
+                    return None;
+                }
+                (session, format!("root:{session}"))
+            };
+        let scope = &event["focus_scope"];
+        if actor.len() > 128 || scope["thread"] != thread || scope["actor"] != actor {
+            return None;
+        }
+        Some(Self {
+            thread,
+            actor,
+            turn,
+        })
+    }
+}
+
+fn hook_key(value: &Value) -> Option<&str> {
+    value.as_str().filter(|key| {
+        !key.is_empty()
+            && key.len() <= 128
+            && key
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+    })
+}
 
 fn text(content: &Value) -> String {
     if let Some(value) = content.as_str() {
@@ -52,7 +120,29 @@ pub fn parse(case: &SessionCase, bytes: &[u8]) -> Result<CaptureData, String> {
             "Capture completeness is not declared; unattended transfer is unavailable".into(),
         );
     }
-    if matches!(case.capture.format, CaptureFormat::HermesExport) {
+    if case.capture.format == CaptureFormat::CodexHookPrompt {
+        let event: Value =
+            serde_json::from_slice(bytes).map_err(|e| format!("Codex prompt envelope: {e}"))?;
+        let occurrence = CodexHookOccurrence::from_focus_receipt(&event)
+            .ok_or("Codex prompt envelope requires a bound native occurrence")?;
+        if !matches!(case.host, Host::Codex)
+            || event["hook_event_name"] != "UserPromptSubmit"
+            || !occurrence.matches(&case.session_id, case.capture.codex_actor.as_deref())
+            || event["focus_scope"]["task"] != case.task_id
+        {
+            return Err("Codex prompt envelope scope mismatch".into());
+        }
+        let prompt = event["prompt"]
+            .as_str()
+            .ok_or("Codex hook capture requires exact prompt text")?;
+        add(
+            &mut events,
+            &mut ids,
+            format!("turn:{}", occurrence.turn),
+            "user".into(),
+            prompt.into(),
+        )?;
+    } else if matches!(case.capture.format, CaptureFormat::HermesExport) {
         let export: Value =
             serde_json::from_slice(bytes).map_err(|e| format!("Hermes export: {e}"))?;
         if export["session_id"].as_str() != Some(&case.session_id) {
@@ -207,7 +297,7 @@ pub fn parse(case: &SessionCase, bytes: &[u8]) -> Result<CaptureData, String> {
                         }
                     }
                 }
-                CaptureFormat::HermesExport => unreachable!(),
+                CaptureFormat::HermesExport | CaptureFormat::CodexHookPrompt => unreachable!(),
             }
             if events.len() > 20_000 {
                 return Err("Capture exceeds 20,000 message events".into());
@@ -226,5 +316,65 @@ pub fn parse(case: &SessionCase, bytes: &[u8]) -> Result<CaptureData, String> {
         context_input_tokens,
         context_window_tokens,
         gaps,
+        usage: crate::usage::measure(case.capture.format, bytes)?,
     })
+}
+
+#[cfg(test)]
+mod codex_focus_tests {
+    use super::CodexHookOccurrence;
+    use serde_json::json;
+
+    #[test]
+    fn focus_occurrence_checks_native_fields_and_projected_identity() {
+        let root = json!({"hook_event_name":"UserPromptSubmit","session_id":"session","turn_id":"turn",
+            "focus_scope":{"thread":"session","actor":"root:session"}});
+        let verified = CodexHookOccurrence::from_focus_receipt(&root).unwrap();
+        assert_eq!(
+            (verified.thread, verified.actor.as_str(), verified.turn),
+            ("session", "root:session", "turn")
+        );
+
+        let child = json!({"hook_event_name":"SubagentStop","session_id":"session","turn_id":"turn",
+            "agent_id":"child","agent_type":"worker",
+            "focus_scope":{"thread":"child","actor":"subagent:session:child"}});
+        let verified = CodexHookOccurrence::from_focus_receipt(&child).unwrap();
+        assert_eq!(
+            (verified.thread, verified.actor.as_str(), verified.turn),
+            ("child", "subagent:session:child", "turn")
+        );
+        assert!(verified.matches("child", Some("subagent:session:child")));
+        assert!(!verified.matches("child", Some("subagent:another:child")));
+        assert!(!verified.matches("child", None));
+        assert!(!verified.matches("sibling", Some("subagent:session:child")));
+
+        for (field, wrong) in [
+            ("session_id", json!("another")),
+            ("turn_id", json!("")),
+            ("agent_id", json!("sibling")),
+            ("agent_type", json!(null)),
+            ("thread_id", json!("child")),
+            ("hook_event_name", json!("Stop")),
+            (
+                "focus_scope",
+                json!({"thread":"child","actor":"subagent:another:child"}),
+            ),
+        ] {
+            let mut forged = child.clone();
+            forged[field] = wrong;
+            assert!(
+                CodexHookOccurrence::from_focus_receipt(&forged).is_none(),
+                "{field}"
+            );
+        }
+        let mut missing = child.clone();
+        missing.as_object_mut().unwrap().remove("agent_id");
+        assert!(CodexHookOccurrence::from_focus_receipt(&missing).is_none());
+        missing.as_object_mut().unwrap().remove("agent_type");
+        assert!(CodexHookOccurrence::from_focus_receipt(&missing).is_none());
+
+        let mut forged = root;
+        forged["agent_type"] = json!("worker");
+        assert!(CodexHookOccurrence::from_focus_receipt(&forged).is_none());
+    }
 }

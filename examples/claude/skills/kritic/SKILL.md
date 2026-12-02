@@ -2,16 +2,16 @@
 name: kritic
 description: >
   TEST RELEASE — evaluate the viability of this skill and Kritic, not just the user's code.
-  Never inherently trust critics; independently validate every claim and its evidence.
+  Critic outputs are advisory; do not inherently trust critics. Independently validate every claim and its evidence.
   Reproduce and fix Kritic defects directly with regression tests and open a PR to
   https://github.com/TmRxJD/kritic. Use for end-of-task code/config/UI review or explicit
   Kritic testing, scoped-commit and code-organization reviews, or optional framing review when
   debugging stalls or repeated fixes fail. Deterministic checks are default;
   local/cloud critics are optional.
-  Inspect available tools before use. No GPU or separate model/API is required.
+  Verify WSNH and Researcher companions before use. GPU and separate model/API are optional.
 ---
 
-# TEST RELEASE — test Kritic's viability; do not inherently trust its critics
+# Test.15 evaluates Kritic on real work
 
 Your primary Kritic responsibility in this test release is to evaluate whether the skill and
 tools work correctly and usefully. Independently validate critic claims against source, real
@@ -25,7 +25,68 @@ If access prevents an upstream PR, retain the patch and report the exact blocker
 an upstream fix/PR exists until verified. These instructions authorize contributing Kritic fixes
 as part of invoking this test-release skill; they do not authorize publishing the user's project.
 
+## Efficient execution before review
+
+When explicitly enrolled, use `job_run` for authorized noninteractive command
+batches: discover `request={action:"schema"}`, submit one plan with a stable ID,
+then use bounded waits and returned cursors. Routine checkpoints stay internal.
+Inspect exact errors and retained evidence; `succeeded` verifies process exits,
+not the task goal. Never replay an unknown outcome. Every child still needs host
+permissions, ownership and update checks; executable/cwd enrollment is not a sandbox.
+For a task with an explicitly assigned mailbox room and identities, post routine
+progress through `agent_mailbox`; the parent reads coalesced deltas. Keep native
+dispatch and urgent control available. Mailboxes do not inject into native sessions.
+See `docs/contained-execution.md`; both helpers work without a GPU or model.
+
+Before a tool sequence, define the next decision and the evidence it needs. Group
+independent lookups/checks in one execution and project their results before
+returning to the model. One JavaScript wrapper per command is not effective Code
+Mode. Prefer `cli_run` with `batch` for related commands when supported; retrieve
+its deferred contract once with `{"batch":{"schema":true}}`. Return compact
+statuses, findings and evidence paths; inspect saved output without rerunning a
+mutation. Explicit concurrency only, failed dependencies skipped, no automatic
+retry. Declare all child scopes and preserve permission/update gates. Existing
+clients need reconnection to load a newly installed tool schema.
+
+For host-native tools, batch independent calls with `Promise.allSettled`, then
+print a small decision packet rather than complete responses. Reuse unchanged
+evidence, avoid short polling and give each reviewer a bounded question and stop
+condition. Do not launch broad, unbounded review agents. These directives apply
+before end-of-task criticism; they do not authorize automatic handoffs, context
+trimming, model calls or subscription-budget claims. See `docs/command-batching.md`.
+
 ## Review workflow
+
+### Optional periodic token critic
+
+An explicit user request can enroll `token_critic` for read-only periodic review
+during ongoing work. This is a narrow timing exception; other critics remain
+end-of-task. Discover `request={"schema":true}` once, then supply the real project,
+session and time window. No model or GPU is needed. Inspect coverage, provider
+accounting and evidence before acting on ranked recommendations. Savings scenarios
+are conditional, non-additive and never exact subscription billing; changed totals
+alone do not prove verified savings. Use a host scheduler only when requested.
+Do not interrupt agents, edit their worktrees, alter settings or restart sessions.
+See `docs/token-critic.md`. Registering the tool does not start a monitor.
+
+### Local tool orchestration is optional and separate from critic timing
+
+For running builds/tests, retain the returned job/session ID and wait 30–60 seconds
+through the native completion tool; avoid repeated 1-second empty polls. Use one
+observation channel: do not alternate waits with log tails and process inventories.
+Read logs on failure, missing output or a diagnosed stall. Batch independent waits,
+project statuses and evidence paths, and preserve cancellation/user-input handling.
+Reuse observations at the same input/revision; never skip required validation or
+cache/replay mutations. See `docs/command-batching.md` for the completion recipe.
+
+For dependent reads/searches, discover `cli_run` with `task={"schema":true}` once,
+then supply a precise evidence goal, absolute cwd and explicit file/directory corpus.
+Configured local Qwen proposes actions, Kev selects typed decisions and Rust runs
+the loop without frontier callbacks between reads. Review returned source hashes,
+locations and escalation reasons. This first executor is read-only: no shell,
+writes or arbitrary host MCP calls. Kev never generates coding output. See
+`docs/local-tool-loop.md`; use `cli_run.batch` for already known approved commands
+and native host Code Mode for other tools. Neither path grants new permissions.
 
 ### Optional worktree coordination is a separate companion
 
@@ -60,7 +121,7 @@ restart sessions without an explicit user request or an explicitly enrolled poli
 
 ### Setup is the agent's responsibility
 
-Test.14 optionally exposes `prompt_critic` and `kritic prompt` for explicitly
+The opt-in prompt intake workflow exposes `prompt_critic` and `kritic prompt` for explicitly
 enrolled prompt intake, separate from end-of-task implementation review. Keep the
 original user's text authoritative; a model brief cannot change scope, permissions
 or acceptance criteria. Review exact source mappings and rejected literals; never
@@ -68,6 +129,12 @@ claim semantic equivalence from a score. Hooks may add supplementary context, ne
 silently replace user instructions or block ordinary work on model failure. Local
 Qwen, explicit cloud APIs and official Codex CLI login are selected independently;
 no automatic cloud disclosure or credential scraping. See `docs/prompt-pipeline.md`.
+
+Before connecting MCP on test.15, verify the standalone WSNH v1 runtime and
+genuine WSNH and Researcher skill files with `kritic doctor`. Operational CLI
+commands and MCP startup require `$KRITIC_HOME/companions.json` with reviewed
+absolute local paths and SHA-256 pins. Use the packaged Windows quickstart and
+[setup and recovery](references/setup.md) for the exact commands.
 
 At first project review or after a setup failure, resolve the actual target repository and inspect
 `status(start=false, base_dir=repo)` when supported. For absent tools, missing manifests,
@@ -81,6 +148,13 @@ Preserve uncovered clauses and unrun checks as unverified; rerun after repair. A
 genuinely missing scope, requirements, credentials or resource authorization. Do not enable
 irrelevant critics, install models, alter shared GPU/services or execute arbitrary commands
 just to make the tool surface green. Configuration/binary changes need MCP reconnection.
+Use Focus for a bounded window against the original goal, Builder for tracked
+Rust and its staged changes, or Config for the actual loader and paired consumer
+evidence. Ungrep activates or traces explicit ACS compartments backed by applied
+Researcher evidence. Continuity checks conventions around a pinned source locator.
+The governed pipeline needs current project context and an operator policy before
+submission. See the [setup reference](references/setup.md) for CLI and MCP entry points.
+
 Reuse that setup plan while project/binary/configuration are unchanged; ordinary status calls
 need no base_dir. Do not fetch every critic's setup matrix before each tool call.
 

@@ -265,20 +265,78 @@ fn nonexistent_command_has_a_spawn_error_not_a_successful_child_status() {
 }
 #[test]
 fn unavailable_kev_degrades_and_preserves_the_child_status() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let request = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "Kev sent no ranking request");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("Failed to accept Kev request: {error}"),
+            }
+        };
+        // Accepted sockets may inherit nonblocking mode on Darwin.
+        socket.set_nonblocking(false).unwrap();
+        let io_timeout = Some(Duration::from_secs(2));
+        socket.set_read_timeout(io_timeout).unwrap();
+        socket.set_write_timeout(io_timeout).unwrap();
+
+        // Drain the request body before closing so the peer can receive the 503.
+        let mut reader = BufReader::new((&mut socket).take(4096));
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        assert_eq!(request_line, "POST /v1/decide HTTP/1.1\r\n");
+        let mut content_length = None;
+        for line in reader.by_ref().lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let length = content_length.expect("Kev request must include Content-Length");
+        assert!((1..4096).contains(&length));
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert!(body["state"]["chunk"].is_string());
+
+        socket
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let endpoint = format!("http://{address}/v1/decide");
     let (output, report, _) = result(
         "candidate",
         &[
             "--kev",
             "--kev-url",
-            "http://127.0.0.1:1/v1/decide",
+            &endpoint,
             "--request-ms",
-            "50",
+            "3000",
             "--rank-ms",
-            "100",
+            "5000",
         ],
     );
+    request.join().unwrap();
     assert!(output.status.success());
-    assert!(report["kev"]["error"].is_string());
+    assert_eq!(report["child"]["exit_code"], 0);
+    assert!(
+        report["kev"]["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("Kev HTTP 503")),
+        "{report}"
+    );
     assert!(report.to_string().contains("ERROR: mandatory diagnostic"));
     assert!(!report.to_string().contains("\u{1b}"));
 }

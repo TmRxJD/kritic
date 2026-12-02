@@ -53,6 +53,10 @@ LIB = Path(os.path.expanduser(CFG['skill_library']))
 PROTECTED = CFG['protected_mcp']          # never toggled, always allowed
 SCRIPT = str(Path(__file__).resolve()).replace('\\', '/')
 HOOK_MARK = 'tool-router.py hook'
+EFFICIENCY_CONTEXT = (' Execution discipline: group independent tools per decision, filter/aggregate in Code Mode before returning, '
+    'and print compact findings plus evidence paths. One wrapper per command does not save model turns. '
+    'Reuse unchanged evidence, avoid short polling, and bound reviewer questions and stop conditions. '
+    'Use cli_run batch when the installed tool advertises it; do not bypass child permissions or ownership.')
 
 # ---------- helpers ----------
 def jload(p, default=None):
@@ -239,9 +243,9 @@ def junction(link, target):
     if not powershell.is_absolute() or not powershell.is_file():
         raise RuntimeError('Windows PowerShell executable was not found at the system path')
     env = dict(os.environ, TOOL_ROUTER_LINK=os.path.abspath(link), TOOL_ROUTER_TARGET=os.path.abspath(target))
-    # Pass filesystem paths as data to a fixed PowerShell script.
+    # Pass filesystem paths only through environment data to a fixed script; no command text is interpolated.
     r = subprocess.run(  # nosec B603
-        [str(powershell), '-NoProfile', '-NonInteractive', '-Command',
+        [str(powershell), '-NoProfile', '-NonInteractive', '-Command',  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
          "$ErrorActionPreference = 'Stop'; "
          '$target = [WildcardPattern]::Escape($env:TOOL_ROUTER_TARGET); '
          'New-Item -ItemType Junction -Path $env:TOOL_ROUTER_LINK -Target $target | Out-Null'],
@@ -407,7 +411,7 @@ def hook(host, event):
             ctx = (f'Tool router active (session {sid}). Skills/MCP/plugins beyond core are gated.' + (' Shell commands (Bash/PowerShell) are DENIED: run every command through mcp__kritic__cli_run (program+args, stdin, or script).' if (STATE / 'cli-enforce').exists() else '') + f' Before using any non-core tool declare your set: '
                    f'`python -I {SCRIPT} plan <pack...> --session {sid} --task "<one line>"` (or `plan --none --session {sid}`). '
                    f'Catalog: `python -I {SCRIPT} catalog` / `catalog <pack>`. Detected for this project: {active_packs(root) or "none"}. Presets (`plan --preset NAME`): {list(presets(root)) or "none"}.' + (f' NEW UNREGISTERED SKILLS {unregistered(root)}: run `python -I {SCRIPT} register <name> --pack <pack>|--core` for each before use.' if unregistered(root) else ''))
-            out = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': ctx}}
+            out = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': ctx + EFFICIENCY_CONTEXT}}
         elif event == 'prompt':
             un = unregistered(root_of(cwd))
             if un: out = {'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': f'Tool router: new unregistered skills {un}; route them with `python -I {SCRIPT} register <name> --pack <pack>|--core`.'}}
@@ -426,7 +430,7 @@ def hook(host, event):
                 log_usage(sid, {'ev': 'deny', 'kind': kind, 'name': name, 'pack': None, 'why': 'unregistered'})
                 print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': msg}})); return
             if core or (kind == 'skill' and pack is None):
-                if kind != 'builtin': log_usage(sid, okrec)
+                log_usage(sid, okrec)
                 return
             plan = load_plan(sid, cwd)
             if plan and plan_allows(plan, kind, name, pack, ev.get('tool_name', '')):
@@ -459,7 +463,7 @@ def install(undo=False):
             mk = lambda e, tm=5: {'type': 'command', 'command': f'python -I {SCRIPT} hook {host} {e}', 'timeout': tm}
             h.setdefault('SessionStart', []).append({'hooks': [mk('session', 30)]})
             h.setdefault('UserPromptSubmit', []).append({'hooks': [mk('prompt')]})
-            h.setdefault('PreToolUse', []).append({'matcher': 'mcp__.*|Skill|Bash|PowerShell' if host == 'claude' else 'mcp__.*|Bash', 'hooks': [mk('pretool')]})
+            h.setdefault('PreToolUse', []).append({'matcher': '.*', 'hooks': [mk('pretool')]})
         jsave(f, d)
     edit(cs, 'claude'); edit(ch, 'codex'); print('hooks', 'removed from' if undo else 'installed in', cs, 'and', ch)
 

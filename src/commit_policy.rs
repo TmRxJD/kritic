@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod git;
+pub(crate) use git::BuilderSources;
 mod hook;
 mod profile;
 pub use hook::{HookReport, install_hook};
@@ -294,6 +295,11 @@ pub fn source_files_with_exclusions(
     staged_only: bool,
     prefixes: &[String],
 ) -> Result<SourceInventory, String> {
+    validate_source_prefixes(prefixes)?;
+    git::source_files(base, staged_only, prefixes)
+}
+
+fn validate_source_prefixes(prefixes: &[String]) -> Result<(), String> {
     for prefix in prefixes {
         if prefix.is_empty()
             || prefix == "."
@@ -308,5 +314,19 @@ pub fn source_files_with_exclusions(
             ));
         }
     }
-    git::source_files(base, staged_only, prefixes)
+    Ok(())
+}
+
+/// Bounded literal selection for readers that need the full reference catalog in
+/// the chosen snapshot plus the staged target lines as a separate set.
+pub(crate) fn builder_sources(
+    base: &Path,
+    staged: bool,
+    corpus: &[String],
+    exclusions: &[String],
+    expected_absent: &std::collections::BTreeSet<String>,
+) -> Result<git::BuilderSources, String> {
+    validate_source_prefixes(corpus)?;
+    validate_source_prefixes(exclusions)?;
+    git::builder_sources(base, staged, corpus, exclusions, expected_absent)
 }

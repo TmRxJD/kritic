@@ -15,6 +15,8 @@ pub struct Config {
     pub config_file: Option<PathBuf>,
     /// Problems reading the config file (bad TOML, unknown keys). Reported by `status`.
     pub config_errors: Vec<String>,
+    /// Allowlisted source and typed values captured by the startup resolver.
+    pub config_resolution: NativeConfigResolution,
     /// Who answers Kev questions: `auto` (local Kev when installed, else cloud Jev when a key is
     /// configured), `local`, `cloud`, or `off` (deterministic tools only).
     pub backend: String,
@@ -69,6 +71,9 @@ pub struct Config {
     pub max_revisions: u32,
     pub command_timeout_s: u64,
     pub log_path: PathBuf,
+    pub telemetry_level: String,
+    pub telemetry_segment_bytes: u64,
+    pub telemetry_max_segments: u64,
     pub cuda_cache: PathBuf,
     // ---- vision + UI testing
     pub ollama_url: String,
@@ -122,6 +127,9 @@ pub struct Config {
 /// Every key the config file accepts, as `section.key`, with the environment variable that
 /// overrides it. `examples/kritic.toml` documents each one; `tests/unit.rs` keeps them in sync.
 pub const KEYS: &[(&str, &str)] = &[
+    ("telemetry.level", "KRITIC_TELEMETRY_LEVEL"),
+    ("telemetry.segment_bytes", "KRITIC_TELEMETRY_SEGMENT_BYTES"),
+    ("telemetry.max_segments", "KRITIC_TELEMETRY_MAX_SEGMENTS"),
     ("review.backend", "KRITIC_BACKEND"),
     ("review.follow_up", "KRITIC_REVIEW_FOLLOW_UP"),
     ("review.follow_up_target", "KRITIC_REVIEW_FOLLOW_UP_TARGET"),
@@ -202,7 +210,10 @@ pub const KEYS: &[(&str, &str)] = &[
     ("capabilities.history", "KRITIC_CAP_HISTORY"),
     ("capabilities.debt", "KRITIC_CAP_DEBT"),
     ("capabilities.framing", "KRITIC_CAP_FRAMING"),
+    ("capabilities.focus", "KRITIC_CAP_FOCUS"),
+    ("capabilities.architecture", "KRITIC_CAP_ARCHITECTURE"),
     ("capabilities.staleness", "KRITIC_CAP_STALENESS"),
+    ("capabilities.config", "KRITIC_CAP_CONFIG"),
     ("capabilities.invariants", "KRITIC_CAP_INVARIANTS"),
     ("capabilities.sessions", "KRITIC_CAP_SESSIONS"),
     ("capabilities.prompts", "KRITIC_CAP_PROMPTS"),
@@ -232,10 +243,17 @@ pub const TOOL_NAMES: &[&str] = &[
     "artifact_validate",
     "contract_critic",
     "repository_critic",
+    "builder_critic",
     "review_history",
     "technical_debt_critic",
     "framing_critic",
+    "focus_critic",
+    "architecture_critic",
+    "compartment_activate",
+    "continuity_critic",
+    "architecture_trace",
     "staleness_critic",
+    "config_critic",
     "invariant_critic",
     "session_critic",
     "handoff_critic",
@@ -259,6 +277,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "workflow_run",
     "spec_lint",
     "token_metrics",
+    "feature_metrics",
+    "token_critic",
+    "job_run",
+    "agent_mailbox",
     "route",
     "context_trim",
     "locate",
@@ -367,27 +389,60 @@ struct Source {
     errors: std::cell::RefCell<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(tag = "kind", content = "selector", rename_all = "snake_case")]
+enum Origin {
+    Default,
+    File,
+    Environment(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+struct Resolved<T> {
+    value: T,
+    source: Origin,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejected_source: Option<Origin>,
+}
+
+/// Typed allowlist for `kritic config-critic native`. No environment dumps or secret values.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NativeConfigResolution {
+    #[serde(rename = "kev.laya_port")]
+    laya_port: Resolved<u16>,
+    #[serde(rename = "vision.externally_managed")]
+    vision_externally_managed: Resolved<bool>,
+}
+
 impl Source {
     fn get(&self, key: &str) -> Option<String> {
+        self.get_with_origin(key).map(|(value, _)| value)
+    }
+
+    fn get_with_origin(&self, key: &str) -> Option<(String, Origin)> {
         let env = KEYS
             .iter()
             .find(|(k, _)| *k == key)
             .map(|(_, e)| *e)
             .expect("key listed in KEYS");
         if let Some(v) = env_var(env) {
-            return Some(v);
+            return Some((v, Origin::Environment(env)));
         }
         // Compatibility with the dedicated-GPU profile spelling; canonical vision setting wins.
         if key == "vision.externally_managed"
             && let Some(value) = env_var("KRITIC_OLLAMA_EXTERNALLY_MANAGED")
         {
-            return Some(value);
+            return Some((
+                value,
+                Origin::Environment("KRITIC_OLLAMA_EXTERNALLY_MANAGED"),
+            ));
         }
         let (section, name) = key.split_once('.').expect("section.key");
-        match self.file.get(section)?.get(name)? {
-            toml::Value::String(s) => Some(s.clone()),
-            other => Some(other.to_string()),
-        }
+        let value = match self.file.get(section)?.get(name)? {
+            toml::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        Some((value, Origin::File))
     }
     fn str(&self, key: &str, default: impl Into<String>) -> String {
         self.get(key).unwrap_or_else(|| default.into())
@@ -422,14 +477,43 @@ impl Source {
         }
     }
     fn num<T: std::str::FromStr>(&self, key: &str, default: T) -> T {
-        match self.get(key) {
-            None => default,
-            Some(v) => v.parse().unwrap_or_else(|_| {
-                self.errors
-                    .borrow_mut()
-                    .push(format!("{key}: invalid numeric value (using default)"));
-                default
-            }),
+        self.num_with_origin(key, default).value
+    }
+
+    fn num_with_origin<T: std::str::FromStr>(&self, key: &str, default: T) -> Resolved<T> {
+        parse_with_origin(self.get_with_origin(key), default, || {
+            self.errors
+                .borrow_mut()
+                .push(format!("{key}: invalid numeric value (using default)"));
+        })
+    }
+}
+
+fn parse_with_origin<T: std::str::FromStr>(
+    raw: Option<(String, Origin)>,
+    default: T,
+    on_error: impl FnOnce(),
+) -> Resolved<T> {
+    let Some((raw, source)) = raw else {
+        return Resolved {
+            value: default,
+            source: Origin::Default,
+            rejected_source: None,
+        };
+    };
+    match raw.parse() {
+        Ok(value) => Resolved {
+            value,
+            source,
+            rejected_source: None,
+        },
+        Err(_) => {
+            on_error();
+            Resolved {
+                value: default,
+                source: Origin::Default,
+                rejected_source: Some(source),
+            }
         }
     }
 }
@@ -464,11 +548,17 @@ fn read_file(path: &Path) -> (toml::Table, Vec<String>) {
 }
 
 fn bool_setting(s: &Source, key: &str, default: bool, errors: &mut Vec<String>) -> bool {
-    s.get(key).map_or(default, |value| {
-        value.parse::<bool>().unwrap_or_else(|_| {
-            errors.push(format!("{key}: expected true or false (using {default})"));
-            default
-        })
+    bool_with_origin(s, key, default, errors).value
+}
+
+fn bool_with_origin(
+    s: &Source,
+    key: &str,
+    default: bool,
+    errors: &mut Vec<String>,
+) -> Resolved<bool> {
+    parse_with_origin(s.get_with_origin(key), default, || {
+        errors.push(format!("{key}: expected true or false (using {default})"));
     })
 }
 
@@ -535,7 +625,10 @@ fn capability_settings(
         "history",
         "debt",
         "framing",
+        "focus",
+        "architecture",
         "staleness",
+        "config",
         "invariants",
         "sessions",
         "prompts",
@@ -551,7 +644,10 @@ fn capability_settings(
                     | "history"
                     | "debt"
                     | "framing"
+                    | "focus"
+                    | "architecture"
                     | "staleness"
+                    | "config"
                     | "invariants"
                     | "sessions"
                     | "prompts"
@@ -611,14 +707,14 @@ impl Config {
             file,
             errors: std::cell::RefCell::new(Vec::new()),
         };
-        let port: u16 = s.num("kev.laya_port", 8089);
+        let port: Resolved<u16> = s.num_with_origin("kev.laya_port", 8089);
         let harness_dir = default_harness_dir();
         let mut config_errors = config_errors;
         let kev_cpu_only = bool_setting(&s, "kev.cpu_only", false, &mut config_errors);
         let kev_externally_managed =
             bool_setting(&s, "kev.externally_managed", false, &mut config_errors);
-        let vision_externally_managed =
-            bool_setting(&s, "vision.externally_managed", false, &mut config_errors);
+        let vision_origin =
+            bool_with_origin(&s, "vision.externally_managed", false, &mut config_errors);
         let backend = review_backend(&s, &mut config_errors);
         let output_style = choice_setting(
             &s,
@@ -691,7 +787,7 @@ impl Config {
             vulkan_visible_devices: s
                 .get("kev.vulkan_visible_devices")
                 .filter(|v| !v.trim().is_empty()),
-            vision_externally_managed,
+            vision_externally_managed: vision_origin.value,
             output_style,
             backend,
             cloud_url: s.str("cloud.url", default_url),
@@ -716,13 +812,13 @@ impl Config {
             native_run: s.str("kev.native_run", "jaredpalmer/kev-0.8b"),
             native_base: s.str("kev.native_base", "Qwen/Qwen3.5-0.8B-Base"),
             native_dtype: s.str("kev.native_dtype", "bfloat16"),
-            laya_url: s.str("kev.laya_url", format!("http://127.0.0.1:{port}")),
+            laya_url: s.str("kev.laya_url", format!("http://127.0.0.1:{}", port.value)),
             laya_exe: s.path(
                 "kev.laya_exe",
                 which("laya").unwrap_or_else(|| default_laya(&home)),
             ),
             kev_gguf: s.path("kev.gguf", home.join("models").join("kev_4b_q8_0.gguf")),
-            laya_port: port,
+            laya_port: port.value,
             model: s.str("kev.model", "kev-4b"),
             chunk_chars: s.num("kev.chunk_chars", 1300),
             token_budget: s.num("kev.token_budget", 2900),
@@ -730,6 +826,15 @@ impl Config {
             max_revisions: s.num("review.max_revisions", 2),
             command_timeout_s: s.num("review.command_timeout_s", 300),
             log_path: s.path("server.log", home.join("logs").join("calls.jsonl")),
+            telemetry_level: choice_setting(
+                &s,
+                "telemetry.level",
+                &["off", "aggregate", "features", "stages"],
+                "features",
+                &mut config_errors,
+            ),
+            telemetry_segment_bytes: s.num("telemetry.segment_bytes", 2_000_000),
+            telemetry_max_segments: s.num("telemetry.max_segments", 8),
             cuda_cache: s.path("kev.cuda_cache", home.join("cuda-cache")),
             ollama_url: s.str("vision.ollama_url", "http://127.0.0.1:11434"),
             ollama_exe: s.path("vision.ollama_exe", default_ollama_exe()),
@@ -757,7 +862,8 @@ impl Config {
             gpu_wait_s: s.num("server.gpu_wait_s", 900),
             kev_request_s: s.num("kev.request_s", 60),
             // 60 chunks at the measured ~2 s each is ~2 min; ten minutes means something stalled.
-            critic_deadline_s: s.num("kev.critic_deadline_s", 600),
+            // Leave room to return partial evidence before common 300s MCP call limits.
+            critic_deadline_s: s.num("kev.critic_deadline_s", 240),
             unity_editor: s.get("unity.editor").map(PathBuf::from),
             unity_hub_editors: s.path("unity.hub_editors", default_unity_hub()),
             context_limit: s.num("review.context_limit", 1_000_000),
@@ -779,6 +885,10 @@ impl Config {
             home,
             config_file,
             config_errors,
+            config_resolution: NativeConfigResolution {
+                laya_port: port,
+                vision_externally_managed: vision_origin,
+            },
         };
         cfg.config_errors.extend(s.errors.into_inner());
         cfg.validate_settings();
@@ -946,12 +1056,18 @@ impl Config {
             "desktop_test" | "unity_tests" => self.capability("desktop"),
             "resource_critic" | "hygiene_critic" => self.capability("resources"),
             "contract_critic" => self.capability("contracts"),
-            "repository_critic" => self.capability("repository"),
+            "repository_critic" | "builder_critic" => self.capability("repository"),
             "workflow_discover" | "workflow_run" => self.capability("git_ci"),
             "review_history" => self.capability("history"),
             "technical_debt_critic" => self.capability("debt"),
             "framing_critic" => self.capability("framing"),
+            "focus_critic" => self.capability("focus"),
+            "architecture_critic" => self.capability("architecture"),
+            "compartment_activate" | "continuity_critic" | "architecture_trace" => {
+                self.capability("architecture")
+            }
             "staleness_critic" => self.capability("staleness"),
+            "config_critic" => self.capability("config"),
             "invariant_critic" => self.capability("invariants"),
             "session_critic" | "handoff_critic" => self.capability("sessions"),
             "prompt_critic" => self.capability("prompts"),

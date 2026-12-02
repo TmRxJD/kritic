@@ -1,5 +1,121 @@
 # Changelog
 
+## 0.5.0-test.15 - test release candidate
+
+- Add opt-in focus review with exact human goals, evidence-bound notices, and
+  separate acknowledgement records for the Codex native observer.
+- Add bounded Rust reuse review through `kritic builder` and `builder_critic`.
+  Governed pipelines can require a review bound to the current source.
+- Add `kritic config-critic` and opt-in MCP configuration review for canonical
+  ownership, declared overrides and source-bound typed consumption evidence.
+- Add governed pipeline intake and execution with source-bound ACS context,
+  mandatory typed project memory, pinned plans, once-only durable job recovery,
+  typed criterion verification and local report capture.
+- Require pinned, compatible WSNH and Researcher companions for operational
+  CLI/MCP. Ungrep analysis requires applied Researcher evidence for the current
+  corpus and provides bounded relationship queries and typed memory reconstruction.
+- Fix Ungrep observation IDs for shared-start Rust spans and distinct evidence
+  at one span. Fold identical records and refresh legacy extraction caches while
+  preserving accepted baselines and historical snapshots.
+- Share one critic request clock across preparation, admission and scoring.
+  Retain phase timings, partial diagnostic verdicts and cancellation evidence.
+- Add supervised jobs with durable progress, optional monotonic execution
+  ceilings and bounded client waits. Recover terminal mutation publication
+  without replaying a job or its effects.
+- Add configurable feature telemetry with compact, redacted records and separate
+  lifetime and retained-context accounting.
+
+Runtime enforcement depends on compatible pinned companions, installed trusted
+host hooks and explicit local policy. Evidence and telemetry cover their declared
+scope. Native host and Tower project canaries, live CPU prompt inference and
+release packaging require separate verification.
+
+- Prevent Windows detached job workers from inheriting the submit client's
+  capture handles. Verify capture EOF while the worker remains behind a barrier.
+- Add an opt-in local Codex host adapter for native model-attempt accounting,
+  requested-tool counts, prompt gating, Stop control and compaction observations.
+  Preserve retry identity, missing-usage gaps and separate conversation/context
+  counters. Model-request hooks remain diagnostic-only.
+- Add additive content-addressed Codex deployment, exact recovery commands and
+  isolated-Python/native-format regressions. Preserve native hook trust and
+  default observe mode; no automatic replacement session or ownership takeover.
+
+- Distinguish conversation lifetime response/tool/output budgets from current and
+  mean input context. Compaction never resets conversation counters; missing
+  provider usage remains unknown and reasoning is not charged twice.
+- Add a source-pinned append-only task ledger and content acknowledgements to
+  handoff review and worktree ownership acceptance, preserving corrections omitted
+  from a successor's summary and rejecting rewritten history.
+- Add an explicitly enrolled host-neutral lifecycle journal/gate with warnings,
+  next-turn enforcement, recovery access, checkpoint invalidation and durable
+  launch-intent reconciliation. Default observe mode; no automatic native hook
+  installation, session launch, global policy change or ownership transfer.
+
+- Preserve the caller's runtime environment in detached jobs; the worker must not
+  override child Tokio concurrency settings. CLI regression verifies inherited values.
+
+- Add opt-in durable command jobs with stable identities, explicit executable/cwd
+  enrollment, hidden workers, bounded delta waits, cooperative cancellation and
+  retained command receipts. Interrupted outcomes remain unknown and are never replayed.
+- Add a typed local mailbox with idempotent messages, progress coalescing, bounded
+  cursor reads and retained history. Native agent dispatch and urgent control remain explicit.
+- Stop owned Unix process groups on command timeout/cancellation; retain the
+  command capture limits. Enroll suspended Windows commands into owned Job Objects,
+  and retain Unix group identity through draining so cancellation after root exit
+  also stops pipe-holding descendants.
+- Recover terminal jobs from a validated authoritative receipt if a worker stops
+  before publishing its state mirror; mismatched outcome evidence is never accepted.
+
+- Tune agent tool usage from observed repeated build polling: bounded completion
+  waits, one observation channel per job, compact parallel waits and revision-aware
+  evidence reuse, preserving required checks and interactive control.
+
+- Add a deterministic token critic with project/session/window scoping, provider-
+  specific cache accounting, deduplicated response usage, ranked tool-efficiency
+  recommendations and explicit conditional savings scenarios. Retain normalized
+  reports and descriptive comparisons; never infer exact billing or verified savings.
+- Expose the critic through a compact deferred MCP schema and `kritic token-critic`
+  CLI, with opt-in periodic review during ongoing sessions and explicit coverage gaps.
+- Keep large-output evidence labels aligned with the collector's 20,000-character threshold.
+- Include token critic setup instructions in the installed agent reference.
+
+- Default hybrid Qwen planning to reasoning low / 2,048 tokens after exact-request
+  replays improved on reasoning off / 512 tokens; individual effects were not isolated. Preserve planner inputs,
+  HTTP requests and raw responses, and give terminal Kev checks the full selected
+  packet. Non-thinking local models can explicitly set `reasoning=false`.
+
+- Restrict Kev control choices to the proposed phase with stable option order;
+  preserve source coordinates and tell the local planner to stop once the goal is
+  evidenced. Return only its selected snippets while retaining the full evidence
+  file, with regressions for phase legality, option order and packet selection.
+
+- Clarify local control phases so missing initial evidence requests gathering
+  instead of premature escalation; keep the conservative confidence gate. Support
+  cold model startup within a 240-second default local-task budget. Lower the default
+  critic-pass deadline to 240 seconds to leave headroom under common MCP limits;
+  unfinished review coverage remains explicit.
+
+- Add a deferred `cli_run.task` local evidence loop: Qwen proposes bounded reads
+  and searches, Kev selects typed actions, and Rust retains hashed evidence without
+  frontier callbacks between steps. Explicit corpus/budgets, persistent partial
+  results and fail-closed escalation; no shell, writes or automatic cloud fallback.
+- Keep the Hermes coordination capability probe reachable through the native
+  executor funnel without bypassing inner permission checks.
+
+- Add an opt-in native Hermes executor-only schema and pre-tool funnel, retaining
+  runtime-origin identity and existing checks on nested calls. Expand router hook
+  matching to all supported native events and log built-in tool identities.
+
+- Add deferred-schema command batches to `cli_run`: explicit bounded concurrency,
+  dependencies, whole-batch prevalidation, compact shared output budgets and no
+  automatic retries. Preserve ordered statuses and durable request/result evidence.
+- Stream command output into bounded permanent evidence before returning previews;
+  report capture failures explicitly and cancel abandoned reader tasks. Single MCP
+  calls default to 2,000 preview characters per stream. Clipping markers now fit
+  inside the requested budget.
+- Document real Tower Sim wrapper-only usage and batch-first orchestration limits;
+  the earlier Git/CI benchmark does not imply automatic adoption or quota savings.
+
 ## 0.5.0-test.14 — test release (2026-11-19)
 
 - Add explicit prompt cloud output-format selection for supporting OpenAI-compatible/OpenAI endpoints. A live compatible-API generation returned non-JSON; schema mode requests the canonical candidate contract while retaining strict decoding and original-prompt authority. Generic prompt-only compatibility remains the default.

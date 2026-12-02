@@ -11,6 +11,9 @@ use crate::config::Config;
 use crate::kev::Decider;
 use crate::spec::DecisionSpec;
 
+pub mod request;
+pub use request::{RequestContext, RequestMetadata, RequestSnapshot};
+
 pub const MAX_CHUNKS: usize = 60;
 /// A severity label's position in the spec's scale (0 = "none"), so the definitions live in one
 /// place: specs/code_chunk.json.
@@ -190,6 +193,23 @@ pub async fn critic_diff<D: Decider>(
     diff: &str,
     revision: u32,
 ) -> CriticResult {
+    let request = RequestContext::new_with_metadata(
+        std::time::Duration::from_secs(cfg.critic_deadline_s),
+        || RequestMetadata::new("supplied_diff", &[], None, task, Some(diff), None),
+    );
+    let mut result = critic_diff_with_request(d, cfg, task, diff, revision, &request).await;
+    result.attach_request(&request);
+    result
+}
+
+pub async fn critic_diff_with_request<D: Decider>(
+    d: &D,
+    cfg: &Config,
+    task: &str,
+    diff: &str,
+    revision: u32,
+    request: &RequestContext,
+) -> CriticResult {
     let mut r = CriticResult {
         tool: "critic_score".into(),
         mode: "diff".into(),
@@ -205,7 +225,14 @@ pub async fn critic_diff<D: Decider>(
     } else {
         task
     };
-    let mut hunks = parse_diff(diff, cfg.chunk_chars);
+    request.phase("prepare_units");
+    let mut hunks = match request.blocking(|| parse_diff(diff, cfg.chunk_chars)) {
+        Ok(hunks) => hunks,
+        Err(e) => {
+            r.error = Some(e);
+            return r;
+        }
+    };
     if hunks.is_empty() {
         r.error = Some("empty diff (no changed lines)".into());
         return r;
@@ -220,18 +247,15 @@ pub async fn critic_diff<D: Decider>(
     let mut weights = Vec::new();
     let mut queue: std::collections::VecDeque<(Hunk, u8)> =
         hunks.iter().cloned().map(|h| (h, 0)).collect();
-    let total = queue.len();
-    let deadline = Deadline::new(cfg);
+    let mut total = queue.len();
+    request.units(0, total);
+    request.phase("score_units");
     while let Some((h, depth)) = queue.pop_front() {
-        if let Some(e) = deadline.passed(verdicts.len(), total) {
+        if let Err(e) = request.check() {
             r.error = Some(e);
             return r;
         }
         let h = &h;
-        crate::events::emit(
-            "progress",
-            json!({"tool": "critic_score", "unit": format!("{}:+{}", h.file, h.new_start), "done": verdicts.len(), "total": total}),
-        );
         let label = format!("{}:+{}", h.file, h.new_start);
         // The request is not part of this state: measured, its wording moved severity by +0.3 on
         // identical code. Fit to the request is the completeness spec's question.
@@ -249,10 +273,7 @@ pub async fn critic_diff<D: Decider>(
                 return r;
             }
         };
-        match deadline
-            .bound(d.decide(&state, &qs), verdicts.len(), total)
-            .await
-        {
+        match request.bound(d.decide(&state, &qs)).await {
             Err(e) => {
                 r.error = Some(format!("{e} (at {label})"));
                 return r;
@@ -267,6 +288,8 @@ pub async fn critic_diff<D: Decider>(
                 {
                     queue.push_front((b, depth + 1));
                     queue.push_front((a, depth + 1));
+                    total += 1;
+                    request.units(verdicts.len(), total);
                     continue;
                 }
                 let a = &dec.answers;
@@ -285,36 +308,35 @@ pub async fn critic_diff<D: Decider>(
                     a["defect"].confidence,
                 ));
                 weights.push(h.text.len() as f64);
+                request.completed(&verdicts[verdicts.len() - 1].0, total);
             }
         }
     }
-    let added = added_by_file(&hunks);
-    let total: usize = added.iter().map(|(_, t)| t.len()).sum();
-    let (text, basis) = if total <= cfg.chunk_chars {
-        (
-            hunks
-                .iter()
-                .map(|h| h.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            "code",
-        )
-    } else {
-        (digest(&added, cfg.chunk_chars), "digest")
-    };
-    let state = match completeness_state(task, basis, text) {
-        Ok(s) => s,
-        Err(e) => {
+    let (state, basis) = match request.prepare_completeness(|| {
+        let added = added_by_file(&hunks);
+        let bytes: usize = added.iter().map(|(_, t)| t.len()).sum();
+        let (text, basis) = if bytes <= cfg.chunk_chars {
+            (
+                hunks
+                    .iter()
+                    .map(|h| h.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                "code",
+            )
+        } else {
+            (digest(&added, cfg.chunk_chars), "digest")
+        };
+        completeness_state(task, basis, text).map(|state| (state, basis))
+    }) {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(e)) | Err(e) => {
             r.error = Some(e);
             return r;
         }
     };
-    let p_complete = match deadline
-        .bound(
-            d.decide(&state, &completeness_spec(basis).wire()),
-            verdicts.len(),
-            hunks.len(),
-        )
+    let p_complete = match request
+        .bound(d.decide(&state, &completeness_spec(basis).wire()))
         .await
     {
         Err(e) => {
@@ -326,7 +348,12 @@ pub async fn critic_diff<D: Decider>(
             dec.answers["complete"].value
         }
     };
-    aggregate(&mut r, &verdicts, &weights, p_complete, basis);
+    request.phase("aggregate");
+    if let Err(e) = request.blocking(|| aggregate(&mut r, &verdicts, &weights, p_complete, basis)) {
+        r.invalidate(e);
+    } else {
+        request.phase("complete");
+    }
     r
 }
 
@@ -399,6 +426,36 @@ pub struct CriticResult {
     /// The calibrated spec questions that decided approval (spec.question). Everything else
     /// in this result is reported, not decisive.
     pub gates: Vec<String>,
+    /// One request clock and actual progress, including incomplete diagnostic verdicts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestSnapshot>,
+}
+
+impl CriticResult {
+    pub fn attach_request(&mut self, request: &RequestContext) {
+        let snapshot = request.snapshot();
+        self.chunks_scored = snapshot.done;
+        self.request = Some(snapshot);
+    }
+
+    /// An incomplete/overrun result cannot retain successful aggregate scores.
+    pub fn invalidate(&mut self, error: String) {
+        let old = std::mem::take(self);
+        *self = Self {
+            tool: old.tool,
+            mode: old.mode,
+            advisory: old.advisory,
+            model: old.model,
+            revision: old.revision,
+            max_revisions: old.max_revisions,
+            revise_allowed: old.revise_allowed,
+            latency_ms: old.latency_ms,
+            kev_input_tokens: old.kev_input_tokens,
+            chunks_unscored: old.chunks_unscored,
+            error: Some(error),
+            ..Default::default()
+        };
+    }
 }
 
 /// Score a set of (label, text) files against `task`.
@@ -408,6 +465,32 @@ pub async fn critic<D: Decider>(
     task: &str,
     files: &[(String, String)],
     revision: u32,
+) -> CriticResult {
+    let request = RequestContext::new_with_metadata(
+        std::time::Duration::from_secs(cfg.critic_deadline_s),
+        || {
+            RequestMetadata::new(
+                "files",
+                &files.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+                None,
+                task,
+                None,
+                None,
+            )
+        },
+    );
+    let mut result = critic_with_request(d, cfg, task, files, revision, &request).await;
+    result.attach_request(&request);
+    result
+}
+
+pub async fn critic_with_request<D: Decider>(
+    d: &D,
+    cfg: &Config,
+    task: &str,
+    files: &[(String, String)],
+    revision: u32,
+    request: &RequestContext,
 ) -> CriticResult {
     let mut r = CriticResult {
         tool: "critic_score".into(),
@@ -424,10 +507,19 @@ pub async fn critic<D: Decider>(
     } else {
         task
     };
-    let mut chunks: Vec<Chunk> = files
-        .iter()
-        .flat_map(|(f, t)| chunk_text(f, t, cfg.chunk_chars))
-        .collect();
+    request.phase("prepare_units");
+    let mut chunks: Vec<Chunk> = match request.blocking(|| {
+        files
+            .iter()
+            .flat_map(|(f, t)| chunk_text(f, t, cfg.chunk_chars))
+            .collect()
+    }) {
+        Ok(chunks) => chunks,
+        Err(e) => {
+            r.error = Some(e);
+            return r;
+        }
+    };
     if chunks.is_empty() {
         r.error = Some("empty artifact (nothing readable to score)".into());
         return r;
@@ -443,18 +535,15 @@ pub async fn critic<D: Decider>(
     let mut weights = Vec::new();
     let mut queue: std::collections::VecDeque<(Chunk, u8)> =
         chunks.iter().cloned().map(|c| (c, 0)).collect();
-    let total = queue.len();
-    let deadline = Deadline::new(cfg);
+    let mut total = queue.len();
+    request.units(0, total);
+    request.phase("score_units");
     while let Some((c, depth)) = queue.pop_front() {
-        if let Some(e) = deadline.passed(verdicts.len(), total) {
+        if let Err(e) = request.check() {
             r.error = Some(e);
             return r;
         }
         let c = &c;
-        crate::events::emit(
-            "progress",
-            json!({"tool": "critic_score", "unit": c.label(), "done": verdicts.len(), "total": total}),
-        );
         let state = match spec.state(&[
             (
                 "file",
@@ -471,10 +560,7 @@ pub async fn critic<D: Decider>(
                 return r;
             }
         };
-        match deadline
-            .bound(d.decide(&state, &qs), verdicts.len(), total)
-            .await
-        {
+        match request.bound(d.decide(&state, &qs)).await {
             Err(e) => {
                 r.error = Some(format!("{e} (at {})", c.label()));
                 return r;
@@ -489,6 +575,8 @@ pub async fn critic<D: Decider>(
                 {
                     queue.push_front((b, depth + 1));
                     queue.push_front((a, depth + 1));
+                    total += 1;
+                    request.units(verdicts.len(), total);
                     continue;
                 }
                 let a = &dec.answers;
@@ -507,29 +595,28 @@ pub async fn critic<D: Decider>(
                     a["defect"].confidence,
                 ));
                 weights.push(c.text.len() as f64);
+                request.completed(&verdicts[verdicts.len() - 1].0, total);
             }
         }
     }
 
     // Completeness: on the code itself when it fits in one chunk, else on a digest.
-    let (text, basis) = if chunks.len() == 1 {
-        (chunks[0].text.clone(), "code")
-    } else {
-        (digest(files, cfg.chunk_chars), "digest")
-    };
-    let complete_state = match completeness_state(task, basis, text) {
-        Ok(s) => s,
-        Err(e) => {
+    let (complete_state, basis) = match request.prepare_completeness(|| {
+        let (text, basis) = if chunks.len() == 1 {
+            (chunks[0].text.clone(), "code")
+        } else {
+            (digest(files, cfg.chunk_chars), "digest")
+        };
+        completeness_state(task, basis, text).map(|state| (state, basis))
+    }) {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(e)) | Err(e) => {
             r.error = Some(e);
             return r;
         }
     };
-    let p_complete = match deadline
-        .bound(
-            d.decide(&complete_state, &completeness_spec(basis).wire()),
-            verdicts.len(),
-            chunks.len(),
-        )
+    let p_complete = match request
+        .bound(d.decide(&complete_state, &completeness_spec(basis).wire()))
         .await
     {
         Err(e) => {
@@ -542,7 +629,12 @@ pub async fn critic<D: Decider>(
         }
     };
 
-    aggregate(&mut r, &verdicts, &weights, p_complete, basis);
+    request.phase("aggregate");
+    if let Err(e) = request.blocking(|| aggregate(&mut r, &verdicts, &weights, p_complete, basis)) {
+        r.invalidate(e);
+    } else {
+        request.phase("complete");
+    }
     r
 }
 

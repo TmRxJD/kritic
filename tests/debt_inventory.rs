@@ -1,6 +1,22 @@
 use kritic::debt::{Ecosystem, inventory::collect};
 use std::path::Path;
 
+fn fixture() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let output = kritic::proc::hidden_command("git")
+        .arg("-C")
+        .arg(root.path())
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "manifest-walk fixtures require a test root outside an ancestor Git repository; set TMP/TEMP/TMPDIR to an admitted nonrepository root: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    root
+}
+
 fn put(root: &Path, name: &str, text: &str) {
     let path = root.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -9,7 +25,7 @@ fn put(root: &Path, name: &str, text: &str) {
 
 #[test]
 fn cargo_renames_lock_versions_and_nonpublic_sources_are_explicit() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let root = repo.path();
     put(
         root,
@@ -44,7 +60,7 @@ fn cargo_renames_lock_versions_and_nonpublic_sources_are_explicit() {
 
 #[test]
 fn npm_aliases_workspace_resolution_and_registry_overrides_do_not_leak_credentials() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let root = repo.path();
     put(
         root,
@@ -103,7 +119,7 @@ fn npm_aliases_workspace_resolution_and_registry_overrides_do_not_leak_credentia
 
 #[test]
 fn pnpm_v9_importer_versions_respect_workspaces_scoped_names_and_peers() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let root = repo.path();
     put(
         root,
@@ -162,7 +178,7 @@ fn pnpm_v9_importer_versions_respect_workspaces_scoped_names_and_peers() {
 
 #[test]
 fn python_locks_normalize_names_and_ranges_are_not_current_versions() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let root = repo.path();
     put(
         root,
@@ -214,7 +230,7 @@ fn python_locks_normalize_names_and_ranges_are_not_current_versions() {
 
 #[test]
 fn malformed_and_unsupported_manifests_retain_valid_libraries() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let root = repo.path();
     put(root, "Cargo.toml", "[broken");
     put(root, "yarn.lock", "# unsupported");
@@ -253,7 +269,7 @@ fn malformed_and_unsupported_manifests_retain_valid_libraries() {
 
 #[test]
 fn corpus_is_manifest_only_and_bounds_are_reported() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let root = repo.path();
     put(
         root,
@@ -290,7 +306,7 @@ fn corpus_is_manifest_only_and_bounds_are_reported() {
 
 #[test]
 fn unknown_lock_versions_and_nonexact_resolutions_are_visible_gaps() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let root = repo.path();
     put(root, "pnpm-lock.yaml", "lockfileVersion: '6.0'\n");
     put(
@@ -321,7 +337,7 @@ fn unknown_lock_versions_and_nonexact_resolutions_are_visible_gaps() {
 
 #[test]
 fn dependency_overflow_is_an_error_not_a_truncated_inventory() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = fixture();
     let dependencies: serde_json::Map<String, serde_json::Value> = (0..1001)
         .map(|index| (format!("package-{index}"), serde_json::json!("^1")))
         .collect();

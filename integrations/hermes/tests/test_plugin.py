@@ -1,5 +1,6 @@
 """The kritic context-engine plugin against Hermes' real ContextEngine ABC and the real kritic binary.
 
+Bind a compatible companion test home in KRITIC_HOME before running.
 Run (from the repo root, after `cargo build`):
     KRITIC_EXE=<target>/debug/kritic uv run --with hermes-agent --with pytest pytest integrations/hermes/tests -q
 """
@@ -37,7 +38,7 @@ class Ctx:
 
 
 @pytest.fixture()
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, bind_kritic_home):
     exe = os.environ.get("KRITIC_EXE")
     if not exe or not Path(exe).is_file():
         pytest.skip("set KRITIC_EXE to a built kritic binary")
@@ -46,7 +47,7 @@ def env(tmp_path, monkeypatch):
     # Deterministic: rank oldest first, no model.
     (hermes / "config.yaml").write_text("kritic_context:\n  use_kev: false\n  protect_first_n: 1\n  protect_last_n: 2\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(hermes))
-    monkeypatch.setenv("KRITIC_HOME", str(tmp_path / "kritic"))
+    bind_kritic_home()
     monkeypatch.setenv("KRITIC_KEV_BACKEND", "off")
     return tmp_path
 

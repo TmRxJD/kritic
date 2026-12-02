@@ -33,6 +33,14 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --all-targets
       - run: cargo build --workspace --release --bins --locked
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Bind test companion fixtures
+        shell: pwsh
+        run: |
+          $ciHome = ./scripts/bind-ci-companion-fixtures.ps1 -KriticHome (Join-Path $env:RUNNER_TEMP 'kritic-ci-home')
+          "KRITIC_HOME=$ciHome" >> $env:GITHUB_ENV
       - name: Verify CPU-only prompt inference before packaging
         shell: pwsh
         run: ./scripts/smoke-prompt-release.ps1 -Kritic target/release/kritic.exe
@@ -90,6 +98,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: ./scripts/fetch-ci-prompt-candidate.ps1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Bind test companion fixtures
+        shell: pwsh
+        run: |
+          $ciHome = ./scripts/bind-ci-companion-fixtures.ps1 -KriticHome (Join-Path $env:RUNNER_TEMP 'kritic-ci-home')
+          "KRITIC_HOME=$ciHome" >> $env:GITHUB_ENV
       - name: Live CPU provider smoke
         shell: pwsh
         run: ./scripts/smoke-prompt-release.ps1 -UseCiCandidate

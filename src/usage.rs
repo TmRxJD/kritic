@@ -25,6 +25,7 @@ pub fn model_usage_path(cfg: &Config) -> PathBuf {
 
 /// Append one local-model request record. Never fails the caller.
 pub fn log_model_usage(cfg: &Config, rec: Value) {
+    crate::telemetry::model_usage(&rec);
     let path = model_usage_path(cfg);
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);

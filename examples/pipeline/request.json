@@ -1,0 +1,22 @@
+{
+  "api_version": "kritic.pipeline.v1",
+  "action": "submit",
+  "job_id": "inspect-source-v1",
+  "source": {
+    "original_prompt": "Inspect the pipeline source contracts",
+    "authority_ref": "operator:inspect-source"
+  },
+  "interpretation": {
+    "goal": "Inspect source-backed pipeline compartment context",
+    "scope": {
+      "cwd": "/absolute/project",
+      "read": ["/absolute/project/src"],
+      "write": []
+    },
+    "constraints": ["Do not dispatch effectful execution"],
+    "completion_criteria": ["Relevant compartment evidence and gaps are inspectable"],
+    "requested_capabilities": ["read"]
+  },
+  "input_revision": "operator-supplied-current-revision",
+  "policy_ref": "operator:source-context-v1"
+}

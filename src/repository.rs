@@ -15,6 +15,11 @@ pub struct RepositoryPolicy {
     pub commit: crate::commit_policy::CommitPolicy,
     #[serde(default)]
     pub organization: crate::organization::OrganizationPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<crate::builder::Convention>,
+    /// Opt-in configuration ownership and producer evidence contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<crate::config_critic::Convention>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -100,6 +105,47 @@ pub fn load(base: &Path, staged: bool) -> Result<RepositoryPolicy, String> {
         );
     }
     Ok(policy)
+}
+
+pub(crate) fn load_optional(base: &Path, staged: bool) -> Result<Option<RepositoryPolicy>, String> {
+    // Distinguish policy absence from malformed policy, broken links and Git errors.
+    let present = if staged {
+        let listed = crate::proc::hidden_command("git")
+            .arg("--literal-pathspecs")
+            .arg("-C")
+            .arg(base)
+            .args(["ls-files", "--stage", "-z", "--", ".kritic/repository.toml"])
+            .output()
+            .map_err(|e| format!("locate staged repository policy: {e}"))?;
+        if !listed.status.success() {
+            return Err(format!(
+                "locate staged repository policy: {}",
+                String::from_utf8_lossy(&listed.stderr).trim()
+            ));
+        }
+        if !listed.stdout.is_empty()
+            && !listed.stdout.starts_with(b"100644 ")
+            && !listed.stdout.starts_with(b"100755 ")
+        {
+            return Err("staged repository policy must be a regular index blob".into());
+        }
+        !listed.stdout.is_empty()
+    } else {
+        match std::fs::symlink_metadata(base.join(".kritic/repository.toml")) {
+            Ok(metadata) if metadata.is_file() => true,
+            Ok(_) => return Err("repository policy must be a regular file".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("locate repository policy: {e}")),
+        }
+    };
+    if !present {
+        return Ok(None);
+    }
+    let policy = load(base, staged)?;
+    if let Some(builder) = &policy.builder {
+        builder.validate()?;
+    }
+    Ok(Some(policy))
 }
 
 pub fn check(base: &Path, staged: bool) -> Result<RepositoryReport, String> {

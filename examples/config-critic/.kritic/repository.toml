@@ -1,0 +1,24 @@
+version = 1
+
+[configuration]
+version = 1
+canonical_file = 'scheduler.py'
+source_files = ['scheduler.py']
+
+[configuration.keys.'scan.delay']
+owner = 'scan scheduler'
+meaning = 'Time between scan batches'
+unit = 's'
+value_type = 'integer'
+default_anchor = 'SCAN_DELAY_DEFAULT ='
+overrides = [
+  { id = 'env', kind = 'environment', selector = 'EXAMPLE_SCAN_DELAY', anchor = 'os.getenv("EXAMPLE_SCAN_DELAY")' },
+]
+signals = [
+  { kind = 'definition', pattern = '^\s*SCAN_DELAY_DEFAULT\s*=\s*(?P<value>-?\d+)\s*$' },
+  { kind = 'direct_read', pattern = 'os\.getenv\("EXAMPLE_SCAN_DELAY"\)' },
+]
+
+[configuration.keys.'scan.delay'.consumers.scheduler]
+left = { site = { path = 'scheduler.py', anchor = 'schedule_seconds(effective)' }, transform = { kind = 'identity' } }
+right = { site = { path = 'scheduler.py', anchor = 'schedule_milliseconds(effective * 1000)' }, transform = { kind = 'multiply_integer', factor = 1000, unit = 'ms' } }

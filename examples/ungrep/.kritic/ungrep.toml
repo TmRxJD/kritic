@@ -1,0 +1,36 @@
+version = 1
+corpus = ["src", "README.md"]
+min_support = 3
+confidence_threshold = 0.7
+automatic_state_ownership = true
+
+[[layers]]
+id = "domain"
+paths = ["src/inventory_service.rs", "src/inventory.rs", "src/combat.rs"]
+
+[[layers]]
+id = "presentation"
+paths = ["src/inventory_ui.rs"]
+
+[[layers]]
+id = "persistence"
+paths = ["src/persistence.rs"]
+
+[[resources]]
+id = "inventory_persistence"
+label = "inventory persistence"
+concept = "persistence"
+writer_functions = ["crate::persistence::SaveManager::save_inventory"]
+state_types = ["crate::inventory::InventoryState"]
+allowed_layers = ["domain"]
+
+[[resources]]
+id = "damage_calculation"
+label = "damage calculation"
+concept = "business_logic"
+writer_functions = ["crate::combat::calculate_damage"]
+allowed_layers = ["domain"]
+
+[[forbidden_dependencies]]
+from = "presentation"
+to = "persistence"
