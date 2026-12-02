@@ -72,6 +72,53 @@ fn supervision_requires_explicit_unbounded_batch_and_preserves_legacy_plans() {
 }
 
 #[tokio::test]
+async fn queued_observation_leaves_the_worker_startup_lease_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    enroll(&c, t.path());
+    let mut p = plan(
+        t.path(),
+        "from pathlib import Path; Path('executions.txt').open('a').write('x')",
+    );
+    let dir = stage(&c, &mut p);
+    let lease = dir.join("worker.lock");
+
+    let queued = runtime::snapshot(&c, "test", None).unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert!(
+        !lease.exists(),
+        "an observer created the fresh worker's lease"
+    );
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A worker may already own the file while its claim is still unpublished.
+        let exclusive = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&lease)
+            .unwrap();
+        assert_eq!(
+            runtime::snapshot(&c, "test", None).unwrap()["status"],
+            "queued"
+        );
+        drop(exclusive);
+    }
+
+    worker(&c, "test").await.unwrap();
+    let done = runtime::snapshot(&c, "test", None).unwrap();
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["known_spawned_commands"], 1);
+    assert!(worker(&c, "test").await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(t.path().join("executions.txt")).unwrap(),
+        "x"
+    );
+}
+
+#[tokio::test]
 async fn short_observation_does_not_cancel_or_replay_supervised_work() {
     let t = tempfile::tempdir().unwrap();
     let c = cfg(t.path());

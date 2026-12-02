@@ -81,6 +81,13 @@ fn unknown_after_evidence_failure(error: String) -> State {
     }
 }
 
+fn startup_window_open(admission: &Value) -> bool {
+    chrono::Utc::now()
+        .timestamp()
+        .saturating_sub(admission["created_at"].as_i64().unwrap_or(0))
+        < 60
+}
+
 fn observed_state(dir: &Path) -> Result<State, String> {
     let mut state: State = store::read(&dir.join("state.json"))?;
     if terminal(&state.status) {
@@ -93,6 +100,14 @@ fn observed_state(dir: &Path) -> Result<State, String> {
             )));
         }
         return Ok(state);
+    }
+    // An unclaimed job can still be starting. Its observer must not take the
+    // lease that the worker needs to publish its claim.
+    if state.status == "queued" && !dir.join("claim.json").exists() {
+        let admission: Value = store::read(&dir.join("admission.json"))?;
+        if startup_window_open(&admission) {
+            return Ok(state);
+        }
     }
     let lease = File::options()
         .read(true)
@@ -109,10 +124,7 @@ fn observed_state(dir: &Path) -> Result<State, String> {
                 return Ok(receipt);
             }
             let created: Value = store::read(&dir.join("admission.json"))?;
-            let startup = chrono::Utc::now()
-                .timestamp()
-                .saturating_sub(created["created_at"].as_i64().unwrap_or(0))
-                < 60;
+            let startup = startup_window_open(&created);
             if !terminal(&state.status)
                 && !(state.status == "queued" && !dir.join("claim.json").exists() && startup)
             {
@@ -323,11 +335,7 @@ pub(super) async fn worker(cfg: &Config, job_id: &str) -> Result<(), String> {
     {
         return Err("job plan changed after admission; refusing execution".into());
     }
-    if chrono::Utc::now()
-        .timestamp()
-        .saturating_sub(admitted["created_at"].as_i64().unwrap_or(0))
-        >= 60
-    {
+    if !startup_window_open(&admitted) {
         return Err("job startup deadline elapsed; refusing late execution".into());
     }
     let mut claim = File::options()
