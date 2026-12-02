@@ -936,19 +936,33 @@ fn hygiene_audit_reports_orphans_inherited_sockets_and_leftovers() {
 // ------------------------------------------------------------------ stalls
 
 #[tokio::test]
-async fn critic_past_its_deadline_reports_a_stall_instead_of_running_on() {
+async fn critic_with_an_expired_deadline_stops_before_scoring() {
     let mut c = cfg();
     c.critic_deadline_s = 0;
-    let r = critic(
-        &Fake::new(),
+    let decider = Fake::new();
+    let result = critic(
+        &decider,
         &c,
         "t",
         &[("a.rs".into(), "fn a() {}\n".into())],
         0,
     )
     .await;
-    let e = r.error.expect("a stall is an error");
-    assert!(e.contains("critic stalled") && e.contains("0 of 1"), "{e}");
+
+    let error = result
+        .error
+        .expect("an expired critic request returns an error");
+    assert!(error.starts_with("critic deadline exceeded:"), "{error}");
+    let request = result
+        .request
+        .expect("the timeout includes request progress");
+    assert_eq!(request.phase, "prepare_units");
+    assert_eq!(request.budget_ms, 0);
+    assert_eq!(request.done, 0);
+    assert_eq!(request.total, None);
+    assert_eq!(result.chunks_scored, 0);
+    assert_eq!(result.approval, None);
+    assert_eq!(*decider.calls.lock().unwrap(), 0);
 }
 
 #[test]
