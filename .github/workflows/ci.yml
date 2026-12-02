@@ -47,6 +47,45 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --all-targets --no-fail-fast
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Bind offline companion fixtures for CLI checks
+        shell: pwsh
+        run: |
+          $kriticHome = Join-Path $env:RUNNER_TEMP 'kritic-ci-home'
+          New-Item -ItemType Directory -Path $kriticHome | Out-Null
+          $wsnhSkill = Join-Path $kriticHome 'wsnh-fixture.md'
+          $researcherSkill = Join-Path $kriticHome 'researcher-fixture.md'
+          Set-Content -LiteralPath $wsnhSkill 'Synthetic WSNH authority for offline CI checks.'
+          Set-Content -LiteralPath $researcherSkill 'Synthetic Researcher authority for offline CI checks.'
+          $wsnh = Join-Path $env:GITHUB_WORKSPACE 'integrations/wsnh'
+          $python = python -I -B -c 'import sys; print(sys.executable)'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the CI Python interpreter' }
+
+          function New-CompanionPin($path) {
+            return @{
+              path = (Get-Item -LiteralPath $path).FullName
+              sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+
+          @{
+            version = 1
+            wsnh_contract = 1
+            researcher_contract = 1
+            python = $python
+            wsnh = @{
+              skill = New-CompanionPin $wsnhSkill
+              companion = New-CompanionPin (Join-Path $wsnh 'companion.py')
+              validator = New-CompanionPin (Join-Path $wsnh 'validator.py')
+              schema = New-CompanionPin (Join-Path $wsnh 'plan.schema.json')
+            }
+            researcher = @{
+              skill = New-CompanionPin $researcherSkill
+            }
+          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $kriticHome 'companions.json') -Encoding utf8
+          "KRITIC_HOME=$kriticHome" >> $env:GITHUB_ENV
       - name: Canonical test-contract and generated fixture freshness (offline)
         run: |
           ./target/debug/kritic.exe staleness check --base-dir .
@@ -62,9 +101,6 @@ jobs:
           ./scripts/package-test-release.ps1 -Check
           ./scripts/smoke-prompt-release.ps1 -Check
           ./scripts/fetch-ci-prompt-candidate.ps1 -Check
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.11'
       - name: Semantic map harness (offline, no model downloads)
         run: python -m unittest discover -s bench -p test_semantic_map.py
       - name: Schema budget harness (offline, no tokenizer dependencies)
