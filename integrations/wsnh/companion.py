@@ -24,8 +24,12 @@ def run(value):
         provider_bytes = provider_path.read_bytes()
         provider_code = compile(provider_bytes, str(provider_path), 'exec')
         provider.__wsnh_source_sha256__ = hashlib.sha256(provider_bytes).hexdigest()
+        # Serialize the compiled object solely to hash it.
+        # nosemgrep: python.lang.security.audit.marshal.marshal-usage
         provider.__wsnh_code_sha256__ = hashlib.sha256(marshal.dumps(provider_code)).hexdigest()
-        exec(provider_code, provider.__dict__)
+        # Provider source comes from the fixed installed companion directory.
+        # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+        exec(provider_code, provider.__dict__)  # nosec B102
         result = provider.run(request)
     elif request.get('action') == 'validate':
         validator.obj(request, ('action', 'plan'))

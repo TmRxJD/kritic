@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import py_compile
-import subprocess
+import subprocess  # nosec B404
 import sys
 import time
 import unittest
@@ -20,8 +20,12 @@ _provider_code = compile(_provider_bytes, str(_provider_path), 'exec')
 fresh = types.ModuleType('test_wsnh_fresh_execution')
 fresh.__file__ = str(_provider_path)
 fresh.__wsnh_source_sha256__ = hashlib.sha256(_provider_bytes).hexdigest()
+# Serialize the locally compiled test provider for its digest.
+# nosemgrep: python.lang.security.audit.marshal.marshal-usage
 fresh.__wsnh_code_sha256__ = hashlib.sha256(marshal.dumps(_provider_code)).hexdigest()
-exec(_provider_code, fresh.__dict__)
+# The test compiles its sibling provider source.
+# nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+exec(_provider_code, fresh.__dict__)  # nosec B102
 
 
 class FreshExecutionTests(unittest.TestCase):
@@ -174,7 +178,9 @@ class FreshExecutionTests(unittest.TestCase):
     def test_companion_prepare_execute_validate(self):
         companion = Path(__file__).with_name('companion.py')
         def call(request):
-            result = subprocess.run([sys.executable, '-I', '-B', str(companion),
+            # The command is the test interpreter plus a fixed sibling; fixture JSON is data.
+            # nosemgrep: python.django.security.injection.command.subprocess-injection.subprocess-injection
+            result = subprocess.run([sys.executable, '-I', '-B', str(companion),  # nosec B603
                 '--request-json', json.dumps(request)], capture_output=True, text=True, timeout=15,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -249,7 +255,8 @@ class FreshExecutionTests(unittest.TestCase):
         os.utime(helper, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.entry.write_text(self.entry.read_text() + '\nprint("x" * 100000)\n')
         manifest = fresh.prepare(self.spec)['manifest']
-        result = subprocess.run([sys.executable, '-I', '-B', str(bundle / 'companion.py'),
+        # Launch the companion copied by the fixture above.
+        result = subprocess.run([sys.executable, '-I', '-B', str(bundle / 'companion.py'),  # nosec B603
             '--request-json', json.dumps({'action': 'fresh_execute', 'manifest': manifest})],
             capture_output=True, text=True, timeout=15,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -262,7 +269,8 @@ class FreshExecutionTests(unittest.TestCase):
     def test_plugin_envelope_does_not_approve_failed_execution(self):
         self.entry.write_text('raise RuntimeError("fixture plugin failure")\n'.replace('\\n', '\n'))
         manifest = fresh.prepare(self.spec)['manifest']
-        result = subprocess.run([sys.executable, '-I', '-B', str(Path(__file__).with_name('companion.py')),
+        # Launch the companion beside the test, with fixture JSON as data.
+        result = subprocess.run([sys.executable, '-I', '-B', str(Path(__file__).with_name('companion.py')),  # nosec B603
             '--request-json', json.dumps({'args': {'request': {'action': 'fresh_execute', 'manifest': manifest}}})],
             capture_output=True, text=True, timeout=15,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -279,8 +287,12 @@ class FreshExecutionTests(unittest.TestCase):
         cached = types.ModuleType('cached_wsnh_provider')
         cached.__file__ = str(helper)
         cached.__wsnh_source_sha256__ = hashlib.sha256(_provider_bytes).hexdigest()
+        # Serialize the compiled fixture code for its digest.
+        # nosemgrep: python.lang.security.audit.marshal.marshal-usage
         cached.__wsnh_code_sha256__ = hashlib.sha256(marshal.dumps(code)).hexdigest()
-        exec(code, cached.__dict__)
+        # Execute the code compiled from the provider bytes written by this fixture.
+        # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+        exec(code, cached.__dict__)  # nosec B102
         helper.write_bytes(_provider_bytes + b'\n# changed helper source\n')
         with self.assertRaisesRegex(ValueError, 'Stale or unattested provider module'):
             cached.execute(self.manifest)

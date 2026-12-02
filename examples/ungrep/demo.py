@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -46,7 +46,8 @@ hidden = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 checks = []
 
 def run(label, argv, parse=False):
-    completed = subprocess.run([str(arg) for arg in argv], cwd=destination,
+    # Callers select local Cargo or the operator-supplied Kritic executable.
+    completed = subprocess.run([str(arg) for arg in argv], cwd=destination,  # nosec B603
         env=env, capture_output=True, text=True, encoding='utf-8', timeout=180,
         creationflags=hidden, check=False)
     (evidence/f'{label}.stdout').write_text(completed.stdout, encoding='utf-8')
@@ -70,7 +71,9 @@ require(not any(f['kind'] == 'ownership_violation' for f in before['architectura
 
 stderr = (evidence/'mcp.stderr').open('w', encoding='utf-8')
 # Python >=3.11 is enforced above; this compatibility rule targets pre-3.6 runtimes.
-server = subprocess.Popen([str(binary),'serve'], cwd=destination, env=env,  # nosemgrep: python36-compatibility-Popen2
+# The operator supplies the exact local Kritic executable.
+# nosemgrep: python36-compatibility-Popen2
+server = subprocess.Popen([str(binary),'serve'], cwd=destination, env=env,  # nosec B603
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True,
     encoding='utf-8', creationflags=hidden)
 messages = queue.Queue()

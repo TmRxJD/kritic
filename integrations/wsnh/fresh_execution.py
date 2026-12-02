@@ -215,9 +215,9 @@ def execute(manifest):
     readers = []
     counts = {}
     try:
-        child = subprocess.Popen(command, cwd=manifest['cwd'], env=environment,
+        child = subprocess.Popen(command, cwd=manifest['cwd'], env=environment,  # nosec B603
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))  # nosec B603
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         receipt['pid'] = child.pid
         write_json(run_dir / 'started.json', {'run_id': run_id, 'pid': child.pid,
                                             'observed_ns': time.time_ns()})

@@ -41,9 +41,12 @@ def main():
         code = compile(data, resolved, 'exec', dont_inherit=True)
         if len(loaded) >= 256:
             raise ImportError('Adapter evidence exceeds 256 loaded source records')
+        # Serialize locally compiled code solely to hash the observed code object.
+        # nosemgrep: python.lang.security.audit.marshal.marshal-usage
+        code_sha256 = sha(marshal.dumps(code))
         loaded.append({'module': name, 'path': resolved, 'resolved_loader': loader,
                        'executing_loader': 'wsnh-pinned-source-compile-v1',
-                       'source_sha256': sha(data), 'code_sha256': sha(marshal.dumps(code)),
+                       'source_sha256': sha(data), 'code_sha256': code_sha256,
                        'code_filename': code.co_filename, 'observed_ns': time.time_ns()})
         return code
 
@@ -59,7 +62,9 @@ def main():
             module.__file__ = origin
             module.__cached__ = None
             code = code_for(self.name, origin, type(self.original).__module__ + '.' + type(self.original).__qualname__)
-            exec(code, module.__dict__)
+            # code_for verifies the explicit source pin before compiling in this child.
+            # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+            exec(code, module.__dict__)  # nosec B102
 
     class Finder(importlib.abc.MetaPathFinder):
         def find_spec(self, fullname, path=None, target=None):
@@ -88,7 +93,9 @@ def main():
         sys.argv = [entrypoint, *manifest['args']]
         namespace = {'__name__': '__main__', '__file__': entrypoint, '__package__': None,
                      '__spec__': None, '__builtins__': __builtins__}
-        exec(code_for('__main__', entrypoint, 'wsnh-entrypoint-source-v1'), namespace)
+        # The host authorizes execution; this loader verifies the entrypoint source pin.
+        # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+        exec(code_for('__main__', entrypoint, 'wsnh-entrypoint-source-v1'), namespace)  # nosec B102
     except SystemExit as error:
         exit_code = error.code if isinstance(error.code, int) else (0 if error.code is None else 1)
     except BaseException as error:
