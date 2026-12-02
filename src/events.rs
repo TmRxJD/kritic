@@ -36,6 +36,9 @@ fn now() -> String {
 
 /// Publish an event to all subscribers (no-op when nobody listens).
 pub fn emit(kind: &str, mut data: Value) {
+    if let Some(id) = crate::telemetry::current_call_id() {
+        data["kritic_call_id"] = json!(id);
+    }
     data["kind"] = json!(kind);
     data["ts"] = json!(now());
     data["pid"] = json!(std::process::id());

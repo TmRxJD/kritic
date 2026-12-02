@@ -51,6 +51,61 @@ Use the host's interactive interface for them; do not wait indefinitely for inpu
 
 ## Observe once and wait for changes
 
+### Long builds: supervise execution instead of extending a tool call
+
+A command timeout and a client connection timeout are different limits. A host
+may disconnect a blocking call at 300 seconds even when its command requests 600.
+Increasing that command timeout does not extend the host connection. Never infer
+that the command stopped, and never replay an unknown mutation to recover output.
+
+For hosts with enabled `execution.json` enrollment, MCP `cli_run` rejects requests
+whose execution budget exceeds `sync_call_budget_s` (default 240 seconds), before
+starting any command. Its `durable_job_required` response supplies the job setup
+and recovery recipe. The operator can set this profile field to the actual host's
+budget (1–600 seconds). This is a synchronous-call guard, not a detached-job limit;
+it does not promise that shorter calls cannot disconnect or that unenrolled hosts
+intercept long commands. Direct CLI execution keeps its existing contract.
+
+For a known long-running, authorized command, submit a durable job with a stable
+ID. Add `"supervision": {}` to its plan and set `"batch": {"timeout_s": 0, ...}`.
+This explicit combination runs until completion or cancellation, independently of
+short client check-ins. Ordinary blocking `cli_run` calls still reject zero.
+To impose a deliberate execution ceiling, use
+`"supervision": {"max_runtime_s": 3600}` instead. Explicit child `timeout_s`
+limits are also honored. Check-ins never silently renew those limits.
+
+The deterministic local worker owns the command loop; no cloud or local language
+model is required to keep it alive. After submit returns, the client may disconnect
+and use `status` or `wait` from a new connection with the same job ID. A wait
+deadline means observation finished, not execution finished. If submit itself
+disconnects, observe that exact ID first; do not invent a replacement ID.
+
+Packets include worker heartbeat, active commands, elapsed time and observed
+output-byte activity. Quiet output is **not** proof of a hang. A stale heartbeat
+indicates that the observer is unresponsive; it does not establish whether the
+command or its external effects stopped. Retain the job and reconcile evidence.
+The main cursor and `changed` flag describe command outcomes, launches and
+cancellation. Progress is a separate current observation: inspect it even when
+`changed:false`. Heartbeat ticks do not repeatedly return saved command output.
+
+For measurable work, a supervised command can atomically publish this bounded
+JSON to the path provided in its `KRITIC_PROGRESS_FILE` environment variable:
+
+```json
+{"completed": 25, "total": 100, "unit": "items", "label": "Checking input records"}
+```
+
+These are command-reported counters, not task approval. ETA requires advancing,
+consistent samples separated in time and expires when progress becomes stale.
+Without that evidence it is `null`, with a reason. Output bytes, CPU activity,
+elapsed time and model guesses are not completion percentages. Do not fabricate
+a total for a compiler that does not expose one.
+
+Use the packet's suggested check-in interval with bounded native waits; keep one
+observation channel. Inspect raw logs only on failure, missing output or a concrete
+stall. Cancellation, process-tree containment, resource admission, enrollment,
+permissions, ownership and update checks continue to apply to every child.
+
 Submit returns a stable ID, cursor and permanent evidence directory. A hidden
 per-job worker continues across ordinary MCP-client disconnects, without a watcher
 per client. Repeated submission of the same ID and normalized plan observes it;
@@ -84,7 +139,8 @@ not approve the task: packets retain `goal_verified:false` and `approval:null`.
 The frontier verifies declared `completion_criteria` against retained evidence
 and task-specific checks before accepting the deliverable.
 
-Limits: 16 commands, 1–4 explicit concurrency, 600-second overall deadline, 2,048
+Limits: 16 commands, 1–4 explicit concurrency, a 600-second overall deadline for
+legacy bounded plans (supervised plans use their explicit policy), 2,048
 inventory entries, and the profile's active-job cap (default two). Per-job concurrency
 also cannot exceed that cap; this is not a machine-wide RAM guarantee. Unknown
 jobs conservatively retain an admission slot until explicitly reconciled.
@@ -103,6 +159,17 @@ resume. Unix retains the unreaped root/group identity through output draining.
 This strict lifetime containment applies to enrolled jobs, not ordinary `cli_run`
 calls; legacy managed-service launch behavior remains available through host tools.
 Cancellation also covers the period after root exit while descendants hold pipes.
+Windows worker launch disables handle inheritance, so a detached worker cannot
+keep the submit client's capture pipes open. Null standard streams and hidden
+creation flags alone did not provide that guarantee in the live test. A barrier
+regression requires capture EOF before releasing the worker, followed by a
+same-ID completion check. The native boundary follows
+[CreateProcessW handle-inheritance semantics](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw).
+
+Durable identity and deferred result retrieval also follow the separation described
+by [MCP Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks).
+Kritic's JSON job tool and CLI work without native Tasks negotiation; this is not
+a claim that a connected client supports that experimental protocol extension.
 Bounded commands must not be used to launch persistent services; owned descendants
 are stopped when capture finishes or fails. Use the managed service launcher instead.
 Nothing in job control transfers worktree ownership or restarts an agent session.

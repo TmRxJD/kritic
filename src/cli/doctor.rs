@@ -590,7 +590,26 @@ pub async fn run(args: DoctorArgs) -> Result<bool, String> {
         .as_deref()
         .map(|base| crate::setup_guidance::inspect(&cfg, base))
         .transpose()?;
-    let c = checks(cfg, args.online).await;
+    let dependency = match crate::companions::require(&cfg.home).await {
+        Ok(_) => check(
+            "companions",
+            "required WSNH and Researcher",
+            Level::Ok,
+            "Reviewed pins and standalone WSNH v1 protocol verified; evidence truth remains caller-owned",
+            None,
+        ),
+        Err(error) => check(
+            "companions",
+            "required WSNH and Researcher",
+            Level::Fail,
+            error,
+            Some(
+                "See docs/configuration.md required companions; repair reviewed companions.json pins and rerun doctor",
+            ),
+        ),
+    };
+    let mut c = checks(cfg, args.online).await;
+    c.insert(0, dependency);
     if args.json {
         println!(
             "{}",

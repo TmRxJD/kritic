@@ -3,6 +3,8 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -10,10 +12,23 @@ import uuid
 
 # -I deliberately omits the script directory. Import only this verified runtime's siblings.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lifecycle import exact, nonempty, number, policy, process
+from lifecycle import digest, exact, nonempty, number, policy, process
 
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostModelRequest', 'PreToolUse',
-          'Stop', 'PostCompact')
+          'PostToolUse', 'Stop', 'SubagentStop', 'PostCompact')
+FOCUS_EVENTS = ('UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SubagentStop')
+
+FOCUS_ADVICE = {
+    'unchanged_validation': 'Identify the missing acceptance evidence and run the check that can produce it.',
+    'repeated_failed_attempt': 'Compare the retained reproduction and one check that discriminates between the remaining hypotheses.',
+    'repeated_denial': 'Identify the authoritative gate, owner and the evidence needed to change its result.',
+    'proven_blocker': 'Preserve the gate evidence and route the blocker to its owner.',
+    'applicable_feedback': 'Review the scoped user feedback and check what would demonstrate that it was addressed.',
+}
+
+
+def tool_basename(name):
+    return name.rsplit('__', 1)[-1].rsplit('.', 1)[-1]
 
 
 def read_json(path, limit=1_048_576):
@@ -31,7 +46,7 @@ def selected(enrollment, cwd):
     actual = Path(nonempty(cwd)).resolve(strict=True)
     matches = []
     for project in enrollment['projects']:
-        exact(project, ('root', 'task_id', 'policy', 'database', 'evidence'))
+        exact(project, ('root', 'task_id', 'policy', 'database', 'evidence'), ('focus',))
         for key in ('root', 'policy', 'database', 'evidence'):
             if not Path(nonempty(project[key])).is_absolute():
                 raise ValueError('Enrollment paths must be absolute')
@@ -86,17 +101,39 @@ def handle(payload, enrollment, enrollment_path=None):
     project = selected(enrollment, payload.get('cwd'))
     if project is None:
         return {}, None
-    # New model hooks distinguish issuing thread from shared session. Do not merge children.
-    session = nonempty(payload.get('thread_id') or payload.get('session_id'))
+    # Model telemetry has a thread_id. Native command hooks identify a
+    # thread-spawned subagent via agent_id and share the root's session_id.
+    native = focus_identity(payload)
+    session = native[0] if native else nonempty(payload.get('thread_id') or payload.get('session_id'))
     cfg = policy(read_json(project['policy']))
-    retained_fields = ('hook_event_name', 'session_id', 'thread_id', 'agent_id', 'turn_id',
+    try:
+        focus = focus_enrollment(project, native)
+    except (ValueError, OSError):
+        focus = None
+    if event == 'PostToolUse':
+        if focus:
+            try:
+                observed = focus_tool_observation(focus, payload)
+                if observed:
+                    focus_record(project, focus, 'tool:' + nonempty(payload.get('tool_use_id')), observed)
+            except (ValueError, OSError, sqlite3.Error) as error:
+                return {}, {'focus_gap': str(error)[:240]}
+        return {}, None
+    retained_fields = ('hook_event_name', 'session_id', 'thread_id', 'agent_id', 'agent_type', 'turn_id',
                        'cwd', 'request_id', 'attempt_number', 'kind', 'status', 'token_usage',
                        'tool_use_id', 'tool_name', 'stop_hook_active', 'source', 'trigger')
     retained = {key: payload[key] for key in retained_fields if key in payload}
     if event == 'UserPromptSubmit':
         retained['prompt'] = payload.get('prompt')
+    if focus and event in ('UserPromptSubmit', 'Stop', 'SubagentStop'):
+        retained['focus_scope'] = focus['scope']
+    if event == 'SubagentStop' and not focus:
+        return {}, None
     # Do not duplicate tool arguments, credentials or large outputs into the telemetry journal.
     evidence = persist(Path(project['evidence']) / hashlib.sha256(session.encode()).hexdigest(), retained)
+    if event == 'SubagentStop':
+        # An observation only. Never run the root lifecycle gate for a child Stop.
+        return {}, observe_focus_boundary(payload, project, evidence, native, focus)
     base = {'session_id': session, 'task_id': project['task_id']}
 
     def submit(kind, data, event_id=None):
@@ -109,6 +146,14 @@ def handle(payload, enrollment, enrollment_path=None):
 
     identity = event + ':' + evidence['sha256']
     result = None
+    focus_gap = None
+    if focus and event == 'UserPromptSubmit':
+        try:
+            receipt = focus_receipt(project, evidence)
+            focus_record(project, focus, 'human:' + nonempty(payload.get('turn_id')),
+                         {'kind': 'human_turn', 'receipt': receipt})
+        except (ValueError, OSError, sqlite3.Error) as error:
+            focus_gap = str(error)[:240]
     if event == 'PostModelRequest':
         request = nonempty(payload.get('request_id'))
         attempt = number(payload.get('attempt_number'))
@@ -146,6 +191,7 @@ def handle(payload, enrollment, enrollment_path=None):
         # Native Stop has no occurrence ID; identical payload can occur after more work.
         # This is a fresh observation, never permission cached from an earlier Stop.
         result = submit('turn_complete', {'task_state': 'unknown'})
+        result.update(observe_focus_boundary(payload, project, evidence, native, focus))
         if result['rotation_due'] or result['warnings']:
             output = {'systemMessage': notice(result, project, session, enrollment_path)}
             if cfg['mode'] == 'enforce' and result['rotation_due']:
@@ -156,8 +202,237 @@ def handle(payload, enrollment, enrollment_path=None):
         result = submit('compaction', {'input_tokens': None})
     else:
         result = submit('status', {})
-    # Model/tool hooks are diagnostic. Quiet success avoids injecting metrics every call.
+    if focus and event == 'PreToolUse':
+        try:
+            notice_output = focus_before_tool(project, focus, payload)
+            if notice_output:
+                return notice_output, result
+        except (ValueError, OSError, sqlite3.Error) as error:
+            focus_gap = str(error)[:240]
+    if focus_gap and result is not None:
+        result['focus_gap'] = focus_gap
+    # Quiet success avoids injecting metrics on ordinary tool/model calls.
     return {}, result
+
+
+def focus_path(root, value):
+    raw = Path(nonempty(value))
+    if raw.is_absolute() or raw.drive or any(part == '..' or ':' in part for part in raw.parts):
+        raise ValueError('Focus paths must be workspace relative')
+    target = (root / raw).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError('Focus path escapes the enrolled project')
+    return target
+
+
+def focus_identity(payload):
+    """Resolve the Codex 0.171 command hook identity without rewriting the input."""
+    event = payload.get('hook_event_name')
+    if event not in FOCUS_EVENTS or 'thread_id' in payload:
+        return None
+    # Session/agent IDs are host UUIDs. Disallow the namespace delimiter and
+    # control characters while accepting bounded test and enrolled identifiers.
+    def key(value):
+        return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', value)
+
+    session, turn = payload.get('session_id'), payload.get('turn_id')
+    if not key(session) or not key(turn):
+        return None
+    has_agent = 'agent_id' in payload or 'agent_type' in payload
+    if not has_agent:
+        return (session, 'root:' + session) if event != 'SubagentStop' and len(session) <= 123 else None
+    agent, agent_type = payload.get('agent_id'), payload.get('agent_type')
+    if (event == 'Stop' or not key(agent) or agent == session
+            or not isinstance(agent_type, str) or not agent_type):
+        return None
+    actor = f'subagent:{session}:{agent}'
+    return (agent, actor) if len(actor) <= 128 else None
+
+
+def focus_enrollment(project, identity):
+    value = project.get('focus')
+    if value is None:
+        return None
+    exact(value, ('project', 'thread', 'actor', 'stream', 'notice'), ('validation',))
+    if identity != (value['thread'], value['actor']):
+        return None
+    root = Path(project['root']).resolve(strict=True)
+    scope = {key: nonempty(value[key]) for key in ('project', 'thread', 'actor')}
+    scope['task'] = project['task_id']
+    stream, notice = (focus_path(root, value[key]) for key in ('stream', 'notice'))
+    if stream == notice:
+        raise ValueError('Focus stream and notice paths must differ')
+    return {'scope': scope, 'root': root, 'stream': stream, 'notice': notice,
+            'validation': value.get('validation', [])}
+
+
+def focus_receipt(project, evidence):
+    root = Path(project['root']).resolve(strict=True)
+    source = Path(evidence['path']).resolve(strict=True)
+    if not source.is_relative_to(root):
+        raise ValueError('Focus receipt must be in the enrolled project')
+    return {'path': source.relative_to(root).as_posix(), 'sha256': evidence['sha256']}
+
+
+def focus_tool_observation(focus, payload):
+    rules = focus['validation']
+    if not isinstance(rules, list) or len(rules) > 16:
+        raise ValueError('At most sixteen exact focus validation rules may be enrolled')
+    name = payload.get('tool_name')
+    raw_input = payload.get('tool_input')
+    if name in ('write_stdin', 'wait_agent', 'wait_threads', 'wait') and isinstance(raw_input, dict):
+        budget = raw_input.get('yield_time_ms', raw_input.get('timeout_ms'))
+        interactive = bool(raw_input.get('chars'))
+        if budget is not None and (type(budget) is not int or not 0 <= budget <= 300000):
+            return None
+        return ({'kind': 'tool_wait', 'tool': name, 'blocking_ms': budget,
+                 'interactive': interactive}, None)
+    if 'tool_response' not in payload:
+        return None
+    for rule in rules:
+        exact(rule, ('tool', 'input_sha256', 'criterion', 'basis', 'excerpt'))
+        if name != rule['tool'] or digest(raw_input) != rule['input_sha256']:
+            continue
+        exact(rule['basis'], ('path', 'sha256'))
+        with focus_path(focus['root'], rule['basis']['path']).open('rb') as source:
+            basis = source.read(65_537)
+        if len(basis) > 65_536 or hashlib.sha256(basis).hexdigest() != rule['basis']['sha256']:
+            return ({'kind': 'coverage_gap'}, None)
+        excerpt = nonempty(rule['excerpt'])
+        if len(excerpt) > 160 or any(ord(ch) < 32 for ch in excerpt):
+            raise ValueError('Focus validation requires a bounded approved excerpt')
+        return ({'kind': 'validation', 'criterion': nonempty(rule['criterion']),
+                 'basis_sha256': rule['basis']['sha256'], 'check_sha256': rule['input_sha256'],
+                 'result_sha256': digest(payload['tool_response']), 'independent_gate': None},
+                excerpt)
+    return None
+
+
+def focus_tables(db):
+    db.execute('CREATE TABLE IF NOT EXISTS focus_events (scope TEXT, id TEXT, seq INTEGER, end_bytes INTEGER, PRIMARY KEY(scope,id))')
+    db.execute('CREATE INDEX IF NOT EXISTS focus_event_order ON focus_events(scope,seq DESC)')
+    db.execute('CREATE TABLE IF NOT EXISTS focus_notices (scope TEXT, key TEXT, nonce_sha TEXT, turn TEXT, tool TEXT, ack TEXT, PRIMARY KEY(scope,key))')
+
+
+def focus_record(project, focus, occurrence, observation):
+    # Existing lifecycle database serializes producers. If a crash leaves file
+    # bytes ahead of its committed cursor, refuse to append until reconciliation.
+    observed, excerpt = observation if isinstance(observation, tuple) else (observation, None)
+    scope = digest(focus['scope'])
+    with closing(sqlite3.connect(project['database'], timeout=0.25)) as db, db:
+        focus_tables(db)
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute('SELECT 1 FROM focus_events WHERE scope=? AND id=?',(scope,occurrence)).fetchone():
+            return
+        previous = db.execute('SELECT seq,end_bytes FROM focus_events WHERE scope=? ORDER BY seq DESC LIMIT 1', (scope,)).fetchone()
+        seq, end = previous or (0,0)
+        if seq >= 16384 or end >= 4 * 1024 * 1024:
+            raise ValueError('Focus observation journal reached its admitted limit')
+        raw = (json.dumps(dict(version=1, scope=focus['scope'], sequence=seq+1,
+                               id=occurrence, observed=observed, excerpt=excerpt),
+                          separators=(',', ':')) + '\n').encode()
+        if end + len(raw) > 4 * 1024 * 1024:
+            raise ValueError('Focus observation journal would exceed its admitted limit')
+        with focus['stream'].open('ab') as target:
+            if target.tell() != end:
+                raise ValueError('Focus stream and committed cursor differ; reconcile before append')
+            target.write(raw)
+            target.flush()
+            os.fsync(target.fileno())
+        db.execute('INSERT INTO focus_events VALUES (?,?,?,?)', (scope,occurrence,seq+1,end+len(raw)))
+
+
+def focus_before_tool(project, focus, payload):
+    scope = digest(focus['scope'])
+    tool_use = nonempty(payload.get('tool_use_id'))
+    name = tool_basename(nonempty(payload.get('tool_name')))
+    if name == 'focus_critic':
+        content = payload.get('tool_input')
+        request = content.get('request') if isinstance(content, dict) else None
+        ack = request.get('ack') if isinstance(request, dict) else None
+        if isinstance(ack, dict) and set(ack) == {'key','nonce'}:
+            key, nonce = ack['key'], ack['nonce']
+            if isinstance(key, str) and isinstance(nonce, str) and re.fullmatch(r'[0-9a-f]{64}', key) and re.fullmatch(r'[0-9a-f]{32}', nonce):
+                with closing(sqlite3.connect(project['database'], timeout=0.25)) as db, db:
+                    focus_tables(db)
+                    db.execute('UPDATE focus_notices SET ack=? WHERE scope=? AND key=? AND nonce_sha=? AND ack IS NULL',
+                               (tool_use, scope, key, hashlib.sha256(nonce.encode()).hexdigest()))
+        return None
+    if not focus['notice'].is_file():
+        return None
+    notice = read_json(focus['notice'], 8192)
+    if not isinstance(notice, dict) or notice.get('active') is not True:
+        return None
+    exact(notice, ('version','active','scope','key','observed_bytes','source_rows','signal'))
+    key = notice['key']
+    advice = FOCUS_ADVICE.get(notice['signal']) if isinstance(notice['signal'], str) else None
+    if notice['version'] != 1 or notice['scope'] != focus['scope'] or not re.fullmatch(r'[0-9a-f]{64}', nonempty(key)):
+        return None
+    if advice is None:
+        return None
+    refs = notice['source_rows']
+    if not isinstance(refs, list) or not 1 <= len(refs) <= 3:
+        return None
+    with closing(sqlite3.connect(project['database'], timeout=0.25)) as db, db:
+        focus_tables(db)
+        db.execute('BEGIN IMMEDIATE')
+        current = db.execute('SELECT end_bytes FROM focus_events WHERE scope=? ORDER BY seq DESC LIMIT 1',(scope,)).fetchone()
+        if not current or notice['observed_bytes'] != current[0] or focus['stream'].stat().st_size != current[0]:
+            return None
+        with focus['stream'].open('rb') as source:
+            for item in refs:
+                exact(item, ('id','offset','sha256'))
+                if type(item['offset']) is not int or not 0 <= item['offset'] < current[0]:
+                    return None
+                source.seek(item['offset'])
+                raw = source.readline(16_385)
+                if not raw.endswith(b'\n') or len(raw) > 16_384 or hashlib.sha256(raw).hexdigest() != item['sha256']:
+                    return None
+        if db.execute('SELECT COUNT(*) FROM focus_notices WHERE scope=?',(scope,)).fetchone()[0] >= 256:
+            return None
+        nonce = uuid.uuid4().hex
+        accepted = db.execute('INSERT OR IGNORE INTO focus_notices VALUES (?,?,?,?,?,NULL)',
+                              (scope,key,hashlib.sha256(nonce.encode()).hexdigest(),payload.get('turn_id'),tool_use))
+        if accepted.rowcount != 1:
+            return None
+    acknowledgement = json.dumps({'request': {'ack': {'key':key,'nonce':nonce}}}, separators=(',', ':'))
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse',
+            'additionalContext': 'Kritic focus advisory. ' + advice
+                 + ' Acknowledge receipt with focus_critic ' + acknowledgement}}
+
+
+def focus_delivery_status(project, session):
+    enrolled = project.get('focus')
+    if not isinstance(enrolled, dict) or enrolled.get('thread') != session:
+        return []
+    scope = {'project': enrolled['project'], 'actor': enrolled['actor'], 'thread': session,
+             'task': project['task_id']}
+    with closing(sqlite3.connect(project['database'], timeout=0.25)) as db:
+        present = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='focus_notices'").fetchone()
+        if not present:
+            return []
+        return [{'key': key, 'turn_id': turn, 'tool_id': tool, 'ack_tool_id': ack,
+                 'status': 'acknowledgement_observed' if ack is not None else 'attempted_forwarding'}
+                for key, turn, tool, ack in db.execute(
+                    'SELECT key,turn,tool,ack FROM focus_notices WHERE scope=? ORDER BY rowid DESC LIMIT 16',
+                    (digest(scope),))]
+
+
+def observe_focus_boundary(payload, project, evidence, identity, focus):
+    """A native boundary observes a turn and makes no completion or delivery claim."""
+    if identity is None or payload.get('stop_hook_active') is not False:
+        return {}
+    try:
+        thread, actor = identity
+        receipt = focus_receipt(project, evidence)
+        boundary = {'thread': thread, 'actor': actor, 'turn_id': payload['turn_id'],
+                    'receipt': receipt, 'delivery': 'boundary_observed_delivery_unverified'}
+        if focus:
+            focus_record(project, focus, 'boundary:' + payload['turn_id'],
+                         {'kind': 'safe_boundary', 'receipt': receipt})
+        return {'focus_boundary': boundary}
+    except (ValueError, OSError, sqlite3.Error) as error:
+        return {'focus_gap': str(error)[:240]}
 
 
 def notice(result, project, session, enrollment_path):
@@ -189,6 +464,8 @@ def main():
             result = process(project['database'], policy(read_json(project['policy'])),
                 {'event_id': str(uuid.uuid4()), 'session_id': nonempty(args.session),
                  'task_id': project['task_id'], 'kind': 'status', 'data': {}})
+            if project.get('focus'):
+                result['focus_delivery'] = focus_delivery_status(project, args.session)
             print(json.dumps(result))
             return 0
         raw = sys.stdin.buffer.read(1_048_577)
@@ -206,7 +483,8 @@ def main():
         message = 'Kritic Codex lifecycle error: ' + str(error)
         if project and isinstance(payload, dict):
             try:
-                session = nonempty(payload.get('thread_id') or payload.get('session_id'))
+                native = focus_identity(payload)
+                session = native[0] if native else nonempty(payload.get('thread_id') or payload.get('session_id'))
                 process(project['database'], policy(read_json(project['policy'])),
                     {'event_id': str(uuid.uuid4()), 'session_id': session, 'task_id': project['task_id'],
                      'kind': 'coverage_gap', 'data': {'reason': message[:2000]}})

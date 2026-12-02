@@ -1,6 +1,13 @@
 use super::*;
 
 #[test]
+fn completion_wait_repetitions_do_not_trigger_repeated_work_advice() {
+    let findings = recommendations(&json!({"sessions":[{"session_id":"s","repeated_inputs":80,
+        "repeated_completion_waits":80,"repeated_work_candidates":0}]}));
+    assert!(!findings.iter().any(|f| f["kind"] == "repeated_inputs"));
+}
+
+#[test]
 fn deferred_contract_requires_an_explicit_project() {
     assert_eq!(schema()["input_schema"]["required"], json!(["base_dir"]));
 }

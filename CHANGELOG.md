@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Add opt-in focus review with exact human goals, evidence-bound notices, and
+  separate acknowledgement records for the Codex native observer.
+- Add bounded Rust reuse review through `kritic builder` and `builder_critic`.
+  Governed pipelines can require a review bound to the current source.
+- Add `kritic config-critic` and opt-in MCP configuration review for canonical
+  ownership, declared overrides and source-bound typed consumption evidence.
+- Add governed pipeline intake and execution with source-bound ACS context,
+  mandatory typed project memory, pinned plans, once-only durable job recovery,
+  typed criterion verification and local report capture.
+- Require pinned, compatible WSNH and Researcher companions for operational
+  CLI/MCP. Ungrep analysis requires applied Researcher evidence for the current
+  corpus and provides bounded relationship queries and typed memory reconstruction.
+- Share one critic request clock across preparation, admission and scoring.
+  Retain phase timings, partial diagnostic verdicts and cancellation evidence.
+- Add supervised jobs with durable progress, optional monotonic execution
+  ceilings and bounded client waits. Recover terminal mutation publication
+  without replaying a job or its effects.
+- Add configurable feature telemetry with compact, redacted records and separate
+  lifetime and retained-context accounting.
+
+Runtime enforcement depends on installation, trusted host hooks and local
+policy. Standalone validation covers the candidate and its test fixtures.
+
 - Prevent Windows detached job workers from inheriting the submit client's
   capture handles. Verify capture EOF while the worker remains behind a barrier.
 - Add an opt-in local Codex host adapter for native model-attempt accounting,

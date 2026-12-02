@@ -6,6 +6,7 @@ pub mod ledger;
 mod types;
 pub mod usage;
 
+pub use capture::CodexHookOccurrence;
 use serde_json::{Value, json};
 use std::path::Path;
 pub use types::*;

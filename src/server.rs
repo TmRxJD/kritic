@@ -11,7 +11,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::config::Config;
-use crate::critic::{CriticResult, critic, critic_diff};
+use crate::critic::{
+    CriticResult, RequestContext, RequestMetadata, critic_diff_with_request, critic_with_request,
+};
 use crate::kev::KevClient;
 use crate::map::{MapResult, evaluate};
 use crate::phase3::{
@@ -19,7 +21,7 @@ use crate::phase3::{
 };
 use crate::tools::{
     RouteResult, StatusResult, TrimResult, ValidateInput, ValidateResult, artifact_validate, audit,
-    context_trim, git_diff, load_files, route, route_codex, status,
+    context_trim, critic_diff_input, load_critic_files, load_files, route, route_codex, status,
 };
 use crate::ui::UiResult;
 use crate::vision::VisualResult;
@@ -42,6 +44,20 @@ pub struct Kritic {
     gpu: Arc<tokio::sync::Mutex<()>>,
     vision_gpu: Arc<tokio::sync::Mutex<()>>,
     tool_router: ToolRouter<Self>,
+    telemetry: crate::telemetry::Telemetry,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct FeatureMetricsParams {
+    #[serde(default)]
+    request: Value,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FocusParams {
+    /// Deferred contract. Use {"schema":true}, a focus request, or a workspace and pinned request_file.
+    pub request: Value,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -109,6 +125,24 @@ pub struct ContractParams {
     /// Explicit execution opt-in. Review the contract's shell commands first.
     #[serde(default)]
     pub run_commands: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BuilderParams {
+    /// Return the versioned builder request schema on demand.
+    #[serde(default)]
+    pub schema: bool,
+    /// Bounded source and proposed contract or staged review.
+    pub request: Option<crate::builder::Request>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigCriticParams {
+    /// Discover the request, policy and producer artifact schemas.
+    #[serde(default)]
+    pub schema: bool,
+    pub request: Option<crate::config_critic::Request>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -737,12 +771,14 @@ impl Drop for GpuGuard<'_> {
 }
 
 fn started(tool: &str) -> std::time::Instant {
+    crate::telemetry::stage(tool, "start", &Value::Null);
     crate::events::emit("tool", serde_json::json!({"tool": tool, "phase": "start"}));
     std::time::Instant::now()
 }
 
 fn finished(tool: &str, t0: std::time::Instant, result: &impl serde::Serialize) {
     let v = serde_json::to_value(result).unwrap_or_default();
+    crate::telemetry::stage(tool, "end", &v);
     crate::events::emit(
         "tool",
         serde_json::json!({"tool": tool, "phase": "end", "approval": v.get("approval"), "error": v.get("error"),
@@ -752,6 +788,64 @@ fn finished(tool: &str, t0: std::time::Instant, result: &impl serde::Serialize) 
 
 #[tool_router(router = tool_router)]
 impl Kritic {
+    /// Read bounded feature telemetry and live recording health; bytes are not host tokens.
+    #[tool(name = "feature_metrics")]
+    async fn feature_metrics(
+        &self,
+        Parameters(p): Parameters<FeatureMetricsParams>,
+    ) -> Result<Json<Value>, String> {
+        if p.request.get("schema") == Some(&Value::Bool(true)) {
+            return Ok(Json(
+                json!({"request":{"schema":"optional boolean", "limit":"optional integer 1..256; default 16, ranked by calls"},
+                "privacy":"No prompts, arguments, outputs or error text; byte counts are not token savings."}),
+            ));
+        }
+        if !p.request.is_null()
+            && !p
+                .request
+                .as_object()
+                .is_some_and(|o| o.keys().all(|k| k == "limit"))
+        {
+            return Err("request must be empty, {limit:1..256}, or {schema:true}".into());
+        }
+        let limit = match p.request.get("limit") {
+            None => 16,
+            Some(v) => v
+                .as_u64()
+                .filter(|n| (1..=256).contains(n))
+                .ok_or("limit must be an integer from 1 to 256")? as usize,
+        };
+        let cfg = self.kev.cfg.clone();
+        let mut report = crate::telemetry::spawn_blocking(move || crate::telemetry::report(&cfg))
+            .await
+            .map_err(|e| format!("feature metrics worker: {e}"))?;
+        report["live"] = self.telemetry.health();
+        report["instrumented_mcp_tools"] = json!(self.tool_router.map.len());
+        if let Some(features) = report["features"].as_object() {
+            let mut ranked: Vec<_> = features.iter().collect();
+            ranked.sort_by(|(ka, a), (kb, b)| {
+                b["calls"]
+                    .as_u64()
+                    .cmp(&a["calls"].as_u64())
+                    .then(ka.cmp(kb))
+            });
+            let omitted = ranked.len().saturating_sub(limit);
+            let selected: serde_json::Map<String, Value> = ranked
+                .into_iter()
+                .take(limit)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            report["features"] = Value::Object(selected);
+            report["features_omitted"] = json!(omitted);
+            report["full_report_command"] = json!("kritic telemetry");
+        }
+        Ok(Json(report))
+    }
+
+    pub fn flush_telemetry(&self) -> bool {
+        self.telemetry.flush()
+    }
+
     async fn gpu(&self, tool: &'static str) -> Option<GpuGuard<'_>> {
         let workload = if matches!(tool, "visual_critic" | "ux_critic") {
             crate::gpu::Workload::Vision
@@ -759,6 +853,33 @@ impl Kritic {
             crate::gpu::Workload::Kev
         };
         self.gpu_for(tool, workload).await
+    }
+
+    /// Critic admission is fail-closed. A missing lease cannot fall through to unloading or
+    /// inference. Other tools retain their existing contracts outside this request fix.
+    async fn critic_gpu(&self, request: &RequestContext) -> Result<Option<GpuGuard<'_>>, String> {
+        request.phase("backend");
+        let backend = request.bound(self.kev.resolve_backend()).await?;
+        if !matches!(backend, crate::kev::Backend::Local)
+            || !crate::gpu::requires_gpu(self.kev.cfg.kev_cpu_only, crate::gpu::Workload::Kev)
+        {
+            return Ok(None);
+        }
+        request.phase("gpu_wait");
+        let g = request.bound(async { Ok(self.gpu.lock().await) }).await?;
+        request.phase("gpu_lease");
+        let lease = request
+            .bound(crate::gpu::lock_across_processes(
+                &self.kev.cfg,
+                "critic_score",
+            ))
+            .await?;
+        crate::events::ready("gpu", "held", "critic_score");
+        Ok(Some(GpuGuard {
+            _g: g,
+            _x: Some(lease),
+            tool: "critic_score",
+        }))
     }
 
     async fn gpu_for(
@@ -831,6 +952,7 @@ impl Kritic {
             tool_router.disable_route(name);
         }
         Kritic {
+            telemetry: crate::telemetry::Telemetry::new(&cfg),
             kev: Arc::new(KevClient::new(Arc::new(cfg))),
             gpu: Arc::new(tokio::sync::Mutex::new(())),
             vision_gpu: Arc::new(tokio::sync::Mutex::new(())),
@@ -842,7 +964,7 @@ impl Kritic {
     pub fn warm(&self) {
         let kev = self.kev.clone();
         let gpu = self.gpu.clone();
-        tokio::spawn(async move {
+        crate::telemetry::spawn(async move {
             // Only a local backend has anything to warm; cloud and off resolve without a GPU.
             if !matches!(kev.resolve_backend().await, Ok(crate::kev::Backend::Local)) {
                 return;
@@ -879,7 +1001,7 @@ impl Kritic {
             Some(base) => {
                 let cfg = self.kev.cfg.clone();
                 Some(
-                    tokio::task::spawn_blocking(move || {
+                    crate::telemetry::spawn_blocking(move || {
                         crate::setup_guidance::inspect(&cfg, &base)
                     })
                     .await
@@ -889,6 +1011,7 @@ impl Kritic {
             None => None,
         };
         let mut result = status(&self.kev, p.start).await;
+        result.feature_telemetry = self.telemetry.health();
         result.project_setup = project_setup;
         Ok(Json(result))
     }
@@ -923,7 +1046,7 @@ impl Kritic {
         Parameters(p): Parameters<crate::history_api::Request>,
     ) -> Result<Json<serde_json::Value>, String> {
         let cfg = self.kev.cfg.clone();
-        tokio::task::spawn_blocking(move || crate::history_api::execute(&cfg, p))
+        crate::telemetry::spawn_blocking(move || crate::history_api::execute(&cfg, p))
             .await
             .map_err(|e| format!("history worker: {e}"))?
             .map(Json)
@@ -947,6 +1070,104 @@ impl Kritic {
         Ok(Json(report))
     }
 
+    /// Maintain source-backed compartments, beliefs and advisory contradictions.
+    #[tool(name = "architecture_critic")]
+    pub async fn architecture_critic(
+        &self,
+        Parameters(p): Parameters<crate::ungrep::Request>,
+    ) -> Result<Json<serde_json::Value>, String> {
+        if !self.kev.cfg.tool_enabled("architecture_critic") {
+            return Err("architecture capability disabled; enable capabilities.architecture=true; create .kritic/ungrep.toml with explicit corpus/layers/resources (docs/ungrep.md)".into());
+        }
+        let t0 = started("architecture_critic");
+        let report = crate::ungrep::execute(p, self.kev.as_ref()).await?;
+        let report = crate::ungrep::compact(report);
+        finished("architecture_critic", t0, &report);
+        audit(&self.kev.cfg, "architecture_critic", &report);
+        Ok(Json(
+            serde_json::to_value(report).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    /// Check supplied debugging evidence without executing commands or trusting a model verdict.
+    #[tool(name = "compartment_activate")]
+    pub async fn compartment_activate(
+        &self,
+        Parameters(p): Parameters<crate::ungrep::context::Request>,
+    ) -> Result<Json<serde_json::Value>, String> {
+        if !self.kev.cfg.tool_enabled("compartment_activate") {
+            return Err("Enable capabilities.architecture=true; create .kritic/ungrep.toml and run architecture_critic before activating compartments (docs/ungrep.md)".into());
+        }
+        let t0 = started("compartment_activate");
+        let r = crate::ungrep::context::execute(p, self.kev.as_ref()).await?;
+        let metrics = json!({"snapshot":r.snapshot,"compartments":r.compartments.len(),"beliefs":r.beliefs.len(),"full_result":r.full_result});
+        finished("compartment_activate", t0, &metrics);
+        audit(&self.kev.cfg, "compartment_activate", &metrics);
+        Ok(Json(serde_json::to_value(r).map_err(|e| e.to_string())?))
+    }
+    #[tool(name = "continuity_critic")]
+    pub async fn continuity_critic(
+        &self,
+        Parameters(p): Parameters<crate::ungrep::continuity::Request>,
+    ) -> Result<Json<serde_json::Value>, String> {
+        if !self.kev.cfg.tool_enabled("continuity_critic") {
+            return Err("Enable capabilities.architecture=true; supply path and unique anchor/line with optional expected_sha256 (docs/ungrep.md)".into());
+        }
+        let t0 = started("continuity_critic");
+        let r = crate::telemetry::spawn_blocking(move || crate::ungrep::continuity::execute(&p))
+            .await
+            .map_err(|e| e.to_string())??;
+        let metrics = json!({"profile_id":r.profile_id,"findings":r.findings.len(),"profile_path":r.profile_path});
+        finished("continuity_critic", t0, &metrics);
+        audit(&self.kev.cfg, "continuity_critic", &metrics);
+        Ok(Json(serde_json::to_value(r).map_err(|e| e.to_string())?))
+    }
+    #[tool(name = "architecture_trace")]
+    pub async fn architecture_trace(
+        &self,
+        Parameters(p): Parameters<crate::ungrep::trace::Request>,
+    ) -> Result<Json<serde_json::Value>, String> {
+        if !self.kev.cfg.tool_enabled("architecture_trace") {
+            return Err("Enable capabilities.architecture=true and update architecture_critic, then provide an exact symbol and explicit trace scope (docs/ungrep.md)".into());
+        }
+        let t0 = started("architecture_trace");
+        let r = crate::telemetry::spawn_blocking(move || crate::ungrep::trace::execute(&p))
+            .await
+            .map_err(|e| e.to_string())??;
+        let value = crate::ungrep::trace::summary(&r)?;
+        let metrics = json!({"trace_complete":true,"graph_nodes":r.graph.nodes().len(),"graph_edges":r.graph.edges().len(),"evidence_path":r.evidence_path});
+        finished("architecture_trace", t0, &metrics);
+        audit(&self.kev.cfg, "architecture_trace", &metrics);
+        Ok(Json(value))
+    }
+
+    /// Review one bounded stream window against pinned human intent. Advisory; does not dispatch or deliver host notices.
+    #[tool(name = "focus_critic")]
+    pub async fn focus_critic(
+        &self,
+        Parameters(params): Parameters<FocusParams>,
+    ) -> Result<Json<Value>, String> {
+        if crate::focus::observer::is_ack(&params.request) {
+            return Ok(Json(
+                json!({"acknowledgement":"requires_observed_native_receipt"}),
+            ));
+        }
+        let Some(request) =
+            crate::telemetry::spawn_blocking(move || crate::focus::parse_request(params.request))
+                .await
+                .map_err(|error| error.to_string())??
+        else {
+            return Ok(Json(crate::focus::schema()));
+        };
+        if !self.kev.cfg.tool_enabled("focus_critic") {
+            return Err("focus capability is disabled; set capabilities.focus=true".into());
+        }
+        let report = crate::focus::execute(request, Some(&self.kev)).await?;
+        serde_json::to_value(report)
+            .map(Json)
+            .map_err(|error| error.to_string())
+    }
+
     /// Check supplied debugging evidence without executing commands or trusting a model verdict.
     #[tool(name = "framing_critic")]
     pub async fn framing_critic(
@@ -959,7 +1180,7 @@ impl Kritic {
             );
         }
         let t0 = started("framing_critic");
-        let mut report = tokio::task::spawn_blocking(move || crate::framing::execute(&p))
+        let mut report = crate::telemetry::spawn_blocking(move || crate::framing::execute(&p))
             .await
             .map_err(|e| format!("framing worker: {e}"))??;
         report.full_result = crate::tools::save_full(&self.kev.cfg, "framing_critic", &report);
@@ -984,6 +1205,54 @@ impl Kritic {
         Ok(Json(report))
     }
 
+    /// Review canonical config ownership and pinned actual consumption. See docs/config-critic.md.
+    #[tool(name = "config_critic")]
+    pub async fn config_critic(
+        &self,
+        Parameters(params): Parameters<ConfigCriticParams>,
+    ) -> Result<Json<Value>, String> {
+        let tool = "config_critic";
+        if !self.kev.cfg.tool_enabled(tool) {
+            return Err("config critic disabled; enable capabilities.config=true and reconnect, or use the standalone config-critic CLI".into());
+        }
+        let request = match (params.schema, params.request) {
+            (true, None) => return Ok(Json(crate::config_critic::schema())),
+            (false, Some(request)) => request,
+            _ => return Err("provide a config critic request or schema=true".into()),
+        };
+        let t0 = started(tool);
+        let outcome = async {
+            let mut report =
+                crate::telemetry::spawn_blocking(move || crate::config_critic::execute(&request))
+                    .await
+                    .map_err(|e| format!("config critic worker: {e}"))??;
+            report.full_result = crate::tools::save_full(&self.kev.cfg, tool, &report);
+            if report.full_result.is_none() {
+                return Err(
+                    "Config critic report could not be saved; fix runs_dir and retry".into(),
+                );
+            }
+            report.findings.truncate(10);
+            report.keys.clear();
+            for run in report.runs.values_mut() {
+                run.winning_sources.clear();
+            }
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
+        .await;
+        match outcome {
+            Ok(report) => {
+                finished(tool, t0, &report);
+                audit(&self.kev.cfg, tool, &report);
+                Ok(Json(report))
+            }
+            Err(error) => {
+                finished(tool, t0, &serde_json::json!({"error": true}));
+                Err(error)
+            }
+        }
+    }
+
     /// Read-only canonical ownership and test-currency audit. Fixtures sync only via explicit CLI.
     #[tool(name = "staleness_critic")]
     pub async fn staleness_critic(
@@ -994,7 +1263,7 @@ impl Kritic {
             return Err("staleness disabled; enable capabilities.staleness=true and reconnect, or use the standalone staleness CLI".into());
         }
         let t0 = started("staleness_critic");
-        let mut report = tokio::task::spawn_blocking(move || crate::staleness::execute(&p))
+        let mut report = crate::telemetry::spawn_blocking(move || crate::staleness::execute(&p))
             .await
             .map_err(|e| format!("staleness worker: {e}"))??;
         report.full_result = crate::tools::save_full(&self.kev.cfg, "staleness_critic", &report);
@@ -1020,7 +1289,7 @@ impl Kritic {
             return Err("invariants disabled; enable capabilities.invariants=true and reconnect, or use kritic staleness invariants".into());
         }
         let t0 = started("invariant_critic");
-        let mut report = tokio::task::spawn_blocking(move || {
+        let mut report = crate::telemetry::spawn_blocking(move || {
             crate::staleness::check_invariants(
                 std::path::Path::new(&p.base_dir),
                 p.manifest_path.as_deref(),
@@ -1041,6 +1310,28 @@ impl Kritic {
         Ok(Json(report))
     }
 
+    /// Review a proposed function or Git-index changes against a declared Rust corpus.
+    /// Optional local semantics are advisory. Use schema=true for the request schema.
+    #[tool(name = "builder_critic")]
+    pub async fn builder_critic(
+        &self,
+        Parameters(p): Parameters<BuilderParams>,
+    ) -> Result<Json<serde_json::Value>, String> {
+        if !self.kev.cfg.tool_enabled("builder_critic") {
+            return Err("builder critic is disabled by repository capability policy".into());
+        }
+        match (p.schema, p.request) {
+            (true, None) => Ok(Json(crate::builder::schema())),
+            (false, Some(request)) => {
+                let t0 = started("builder_critic");
+                let report = crate::builder::execute(&self.kev.cfg, request).await?;
+                finished("builder_critic", t0, &report);
+                Ok(Json(report))
+            }
+            _ => Err("provide a builder request or schema=true".into()),
+        }
+    }
+
     /// Deterministic staged commit size/scope and repository-owned organization policy.
     /// No model required. Approval covers declared rules, not semantic cohesion or comment quality.
     #[tool(name = "repository_critic")]
@@ -1050,9 +1341,10 @@ impl Kritic {
     ) -> Result<Json<crate::repository::RepositoryReport>, String> {
         let t0 = started("repository_critic");
         let base = std::path::PathBuf::from(p.base_dir);
-        let mut r = tokio::task::spawn_blocking(move || crate::repository::check(&base, p.staged))
-            .await
-            .map_err(|e| format!("repository audit worker: {e}"))??;
+        let mut r =
+            crate::telemetry::spawn_blocking(move || crate::repository::check(&base, p.staged))
+                .await
+                .map_err(|e| format!("repository audit worker: {e}"))??;
         r.full_result = crate::tools::save_full(&self.kev.cfg, "repository_critic", &r);
         r.organization.files.truncate(crate::tools::MAX_ITEMS);
         r.organization.violations.truncate(crate::tools::MAX_ITEMS);
@@ -1083,32 +1375,88 @@ impl Kritic {
         &self,
         Parameters(p): Parameters<CriticParams>,
     ) -> Result<Json<CriticResult>, String> {
-        // The parent deadline starts BEFORE GPU queueing, file loading and
-        // completeness. Inner per-pass/request limits cannot extend it.
-        crate::critic::Deadline::new(&self.kev.cfg)
-            .bound(self.critic_score_inner(p), 0, 0)
-            .await
+        let t0 = started("critic_score");
+        let branch = if p.diff.is_some() {
+            "supplied_diff"
+        } else if p.git_diff {
+            "git_diff"
+        } else if !p.paths.is_empty() {
+            "files"
+        } else {
+            "artifact"
+        };
+        let request = RequestContext::new_with_metadata(
+            std::time::Duration::from_secs(self.kev.cfg.critic_deadline_s),
+            || {
+                RequestMetadata::new(
+                    branch,
+                    &p.paths,
+                    p.base_dir.as_deref(),
+                    &p.task,
+                    p.diff.as_deref(),
+                    p.artifact.as_deref(),
+                )
+            },
+        );
+        let revision = p.revision;
+        let mode = if p.git_diff || p.diff.is_some() {
+            "diff"
+        } else {
+            "files"
+        };
+        let mut result = match self.critic_score_inner(p, &request).await {
+            Ok(result) => result,
+            Err(error) => CriticResult {
+                tool: "critic_score".into(),
+                mode: mode.into(),
+                advisory: true,
+                revision,
+                max_revisions: self.kev.cfg.max_revisions,
+                revise_allowed: revision < self.kev.cfg.max_revisions,
+                error: Some(error),
+                ..Default::default()
+            },
+        };
+        result.attach_request(&request);
+        result.flagged_chunks.truncate(15);
+        finished("critic_score", t0, &result);
+        audit(&self.kev.cfg, "critic_score", &result);
+        Ok(Json(result))
     }
 
-    async fn critic_score_inner(&self, p: CriticParams) -> Result<Json<CriticResult>, String> {
-        let t0 = started("critic_score");
+    async fn critic_score_inner(
+        &self,
+        p: CriticParams,
+        request: &RequestContext,
+    ) -> Result<CriticResult, String> {
         let cfg = &self.kev.cfg;
-        let _gpu = self.gpu("critic_score").await;
-        crate::gpu::unload_vision(cfg).await;
+        request.identify_build()?;
+        let _gpu = self.critic_gpu(request).await?;
+        // Only an admitted local GPU workload may prepare shared GPU state.
+        if _gpu.is_some() {
+            request.phase("gpu_prepare");
+            request
+                .bound(async {
+                    crate::gpu::unload_vision(cfg).await;
+                    Ok(())
+                })
+                .await?;
+        }
         if p.git_diff || p.diff.is_some() {
-            let diff = match p.diff {
-                Some(d) => d,
-                None => git_diff(p.base_dir.as_deref(), &p.paths).await?,
-            };
-            let mut r = critic_diff(self.kev.as_ref(), cfg, &p.task, &diff, p.revision).await;
-            r.flagged_chunks.truncate(15);
-            finished("critic_score", t0, &r);
-            audit(cfg, "critic_score", &r);
-            return Ok(Json(r));
+            let diff = critic_diff_input(p.diff, p.base_dir.as_deref(), &p.paths, request).await?;
+            return Ok(critic_diff_with_request(
+                self.kev.as_ref(),
+                cfg,
+                &p.task,
+                &diff,
+                p.revision,
+                request,
+            )
+            .await);
         }
         let mut skipped = Vec::new();
         let files = if !p.paths.is_empty() {
-            let lf = load_files(&p.paths, p.base_dir.as_deref()).await;
+            let lf = load_critic_files(&p.paths, p.base_dir.as_deref(), request)?;
             skipped = lf.skipped;
             lf.files
         } else {
@@ -1116,14 +1464,13 @@ impl Kritic {
                 .map(|a| vec![("<artifact>".to_string(), a)])
                 .unwrap_or_default()
         };
-        let mut r = critic(self.kev.as_ref(), cfg, &p.task, &files, p.revision).await;
+        let mut r =
+            critic_with_request(self.kev.as_ref(), cfg, &p.task, &files, p.revision, request).await;
         for s in skipped.iter().filter(|s| s.reason == "not found") {
             r.reasons.push(format!("missing file: {}", s.path));
             r.approval = Some(false);
         }
-        finished("critic_score", t0, &r);
-        audit(cfg, "critic_score", &r);
-        Ok(Json(r))
+        Ok(r)
     }
 
     /// Validate the finished file set: parse checks per file (JSON/YAML/TOML/Python syntax,
@@ -2017,6 +2364,7 @@ impl Kritic {
     ) -> Result<Json<Value>, String> {
         let t0 = started("cli_run");
         let cfg = &self.kev.cfg;
+        crate::jobs::preflight_sync(cfg, &p)?;
         if let Some(task) = p.task.take() {
             if p.batch.is_some()
                 || p.program.is_some()
@@ -2154,9 +2502,10 @@ impl Kritic {
         let request = serde_json::from_value(p.request)
             .map_err(|e| format!("invalid token critic request: {e}"))?;
         let cfg = self.kev.cfg.clone();
-        let report = tokio::task::spawn_blocking(move || crate::token_critic::run(&cfg, request))
-            .await
-            .map_err(|e| e.to_string())??;
+        let report =
+            crate::telemetry::spawn_blocking(move || crate::token_critic::run(&cfg, request))
+                .await
+                .map_err(|e| e.to_string())??;
         audit(&self.kev.cfg, "token_critic", &report);
         Ok(Json(report))
     }
@@ -2289,6 +2638,93 @@ impl Kritic {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Kritic {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        use rmcp::model::CallToolResponse;
+        let diagnostic_status = request.name.as_ref() == "status"
+            && !request
+                .arguments
+                .as_ref()
+                .and_then(|a| a.get("start"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        if !diagnostic_status {
+            crate::companions::require(&self.kev.cfg.home)
+                .await
+                .map_err(|error| rmcp::ErrorData::internal_error(error, None))?;
+        }
+        let feature = if self.tool_router.map.contains_key(request.name.as_ref()) {
+            request.name.to_string()
+        } else {
+            "unknown_tool".into()
+        };
+        let host = context
+            .peer
+            .peer_info()
+            .map(|p| p.client_info.name.to_lowercase())
+            .map(|name| {
+                if name.contains("claude") {
+                    "claude"
+                } else if name.contains("codex") {
+                    "codex"
+                } else if name.contains("hermes") {
+                    "hermes"
+                } else {
+                    "unknown"
+                }
+            })
+            .unwrap_or("unknown");
+        let cancellation = context.ct.clone();
+        let scope = request
+            .arguments
+            .as_ref()
+            .and_then(|args| {
+                args.get("base_dir")
+                    .or(args.get("cwd"))
+                    .or_else(|| args.get("request").and_then(|v| v.get("base_dir")))
+            })
+            .and_then(Value::as_str);
+        let mut span =
+            self.telemetry
+                .begin_scoped(&feature, "mcp", host, &request, scope, move || {
+                    cancellation.is_cancelled()
+                });
+        let result = span
+            .scope(
+                self.tool_router
+                    .call(rmcp::handler::server::tool::ToolCallContext::new(
+                        self, request, context,
+                    )),
+            )
+            .await;
+        let outcome = match &result {
+            Err(_) => "protocol_error",
+            Ok(CallToolResponse::Complete(value)) if value.is_error == Some(true) => "tool_error",
+            Ok(CallToolResponse::Complete(_)) => "success",
+            Ok(_) => "pending",
+        };
+        let (output_bytes, domain) = match &result {
+            Ok(CallToolResponse::Complete(value)) => (
+                crate::telemetry::serialized_bytes(value),
+                value
+                    .structured_content
+                    .as_ref()
+                    .and_then(|v| v.get("approval"))
+                    .and_then(Value::as_bool),
+            ),
+            Ok(CallToolResponse::InputRequired(value)) => {
+                (crate::telemetry::serialized_bytes(value), None)
+            }
+            Ok(CallToolResponse::Task(value)) => (crate::telemetry::serialized_bytes(value), None),
+            _ => (None, None),
+        };
+        span.finish(outcome, output_bytes, domain);
+        result
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kritic", env!("CARGO_PKG_VERSION")))
@@ -2300,6 +2736,39 @@ impl ServerHandler for Kritic {
 mod gpu_tests {
     use super::Kritic;
     use crate::gpu::{Workload, requires_gpu};
+
+    #[tokio::test]
+    async fn critic_lease_failure_stops_before_unload_or_inference() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs_file = dir.path().join("not-a-directory");
+        std::fs::write(&runs_file, b"lease must fail").unwrap();
+        let mut cfg = crate::config::Config::load();
+        cfg.config_errors.clear();
+        cfg.runs_dir = runs_file;
+        cfg.backend = "local".into();
+        cfg.vision_backend = "off".into();
+        cfg.kev_cpu_only = false;
+        cfg.kev_gpu_uuid = None;
+        cfg.vision_gpu_uuid = None;
+        cfg.laya_device = "auto".into();
+        let server = Kritic::new(cfg);
+        let request = crate::critic::RequestContext::new(
+            std::time::Duration::from_secs(5),
+            crate::critic::RequestMetadata::new("supplied_diff", &[], None, "test", None, None),
+        );
+        let p = super::CriticParams {
+            git_diff: false,
+            diff: Some("@@ -0,0 +1 @@\n+let x = 1;\n".into()),
+            paths: vec![],
+            artifact: None,
+            task: "test".into(),
+            base_dir: None,
+            revision: 0,
+        };
+        assert!(server.critic_score_inner(p, &request).await.is_err());
+        assert_eq!(request.snapshot().phase, "gpu_lease");
+        assert_eq!(request.snapshot().total, None);
+    }
 
     #[test]
     fn cpu_kev_and_deterministic_work_leave_vision_protected() {

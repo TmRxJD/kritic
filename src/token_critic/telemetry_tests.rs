@@ -1,6 +1,26 @@
 use super::*;
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 
+#[test]
+fn completion_waits_are_distinct_from_short_polls_and_repeated_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("waits.jsonl");
+    let rows = vec![
+        meta(dir.path(), "wait-session"),
+        json!({"type":"response_item","timestamp":time(1),"payload":{"type":"function_call","call_id":"w1","name":"wait_agent","arguments":"{\"timeout_ms\":60000}"}}),
+        json!({"type":"response_item","timestamp":time(1),"payload":{"type":"function_call","call_id":"w2","name":"wait_agent","arguments":"{\"timeout_ms\":60000}"}}),
+        json!({"type":"response_item","timestamp":time(1),"payload":{"type":"function_call","call_id":"p1","name":"write_stdin","arguments":"{\"session_id\":1,\"chars\":\"\",\"yield_time_ms\":1000}"}}),
+        json!({"type":"response_item","timestamp":time(1),"payload":{"type":"function_call","call_id":"b1","name":"write_stdin","arguments":"{\"session_id\":1,\"chars\":\"\",\"yield_time_ms\":60000}"}}),
+    ];
+    write(dir.path(), "waits.jsonl", &rows);
+    let report = collect_at(&request(dir.path(), &[path]), now()).unwrap();
+    assert_eq!(report["totals"]["completion_waits"], 3);
+    assert_eq!(report["totals"]["polls"], 1);
+    assert_eq!(report["totals"]["repeated_inputs"], 1);
+    assert_eq!(report["totals"]["repeated_completion_waits"], 1);
+    assert_eq!(report["totals"]["repeated_work_candidates"], 0);
+}
+
 fn now() -> DateTime<Utc> {
     "2026-11-28T20:00:00Z".parse().unwrap()
 }

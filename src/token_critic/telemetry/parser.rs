@@ -13,6 +13,12 @@ use super::{
     string, text, valid_usage,
 };
 
+pub(crate) fn is_completion_wait(tool: &str, blocking_ms: Option<u64>, interactive: bool) -> bool {
+    let short = tool.rsplit('.').next().unwrap_or(tool);
+    matches!(short, "wait_agent" | "wait_threads" | "wait")
+        || (short == "write_stdin" && !interactive && blocking_ms.is_some_and(|n| n >= 10_000))
+}
+
 impl Parser {
     pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
@@ -30,18 +36,31 @@ impl Parser {
         let input = text(input);
         let wrapper = matches!(name.as_str(), "exec" | "functions.exec");
         let nested = self.nested.find_iter(&input).count();
+        let args: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+        let interactive = args
+            .get("chars")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        let budget = args["yield_time_ms"]
+            .as_u64()
+            .or(args["timeout_ms"].as_u64());
+        let completion = is_completion_wait(&name, budget, interactive);
         let metrics = Metrics {
             tool_calls: 1,
             wrappers: u64::from(wrapper),
             single_wrappers: u64::from(wrapper && nested == 1),
             promise_batches: self.parallel.find_iter(&input).count() as u64,
             polls: u64::from(
-                name.ends_with("write_stdin")
-                    || name.ends_with("wait")
-                    || name.ends_with("poll")
-                    || (wrapper
-                        && (input.contains("tools.write_stdin(") || input.contains("tools.wait("))),
+                !completion
+                    && !interactive
+                    && (name.ends_with("write_stdin")
+                        || name.ends_with("wait")
+                        || name.ends_with("poll")
+                        || (wrapper
+                            && (input.contains("tools.write_stdin(")
+                                || input.contains("tools.wait(")))),
             ),
+            completion_waits: u64::from(completion),
             local_task_refs: u64::from(
                 (name.contains("cli_run") || input.contains("cli_run"))
                     && (input.contains("\"task\"") || input.contains("task:")),

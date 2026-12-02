@@ -43,7 +43,11 @@ pub fn recommendations(snapshot: &Value) -> Vec<Value> {
         let tool_calls = n(session, "tool_calls");
         let singles = n(session, "single_wrappers");
         let wrappers = n(session, "wrappers");
-        let repeated = n(session, "repeated_inputs");
+        let repeated = if session.get("repeated_work_candidates").is_some() {
+            n(session, "repeated_work_candidates")
+        } else {
+            n(session, "repeated_inputs")
+        };
         let large = n(session, "large_outputs");
         let polls = n(session, "polls");
         let context_sum = session

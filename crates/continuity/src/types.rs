@@ -27,6 +27,7 @@ pub enum Host {
 #[serde(rename_all = "snake_case")]
 pub enum CaptureFormat {
     CodexJsonl,
+    CodexHookPrompt,
     ClaudeJsonl,
     HermesExport,
     NormalizedJsonl,
@@ -37,6 +38,9 @@ pub enum CaptureFormat {
 pub struct Capture {
     pub file: FileRef,
     pub format: CaptureFormat,
+    /// Explicit bound actor for a Codex child hook capture. Root can omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_actor: Option<String>,
     /// Completeness is a capture claim, not a semantic guarantee or signature.
     pub complete: bool,
     pub gaps: Vec<String>,
@@ -76,6 +80,7 @@ pub struct Workspace {
 #[serde(rename_all = "snake_case")]
 pub enum FactKind {
     Requirement,
+    Feedback,
     Correction,
     Decision,
     Unfinished,

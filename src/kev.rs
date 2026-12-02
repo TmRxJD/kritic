@@ -966,7 +966,7 @@ impl Decider for KevClient {
             out.input_tokens += tokens;
             crate::usage::log_model_usage(
                 &self.cfg,
-                json!({"model": model, "backend": backend.label(), "input_tokens": tokens, "output_tokens": v["usage"]["output_tokens"].as_u64().unwrap_or(0), "latency_ms": ms, "rows": group.len()}),
+                json!({"model": model, "backend": backend.label(), "input_tokens": v.pointer("/usage/input_tokens").and_then(Value::as_u64), "output_tokens": v["usage"]["output_tokens"].as_u64(), "latency_ms": ms, "rows": group.len()}),
             );
             let answers = v
                 .get("answers")

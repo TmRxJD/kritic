@@ -62,7 +62,7 @@ async fn evaluate(server: &Kritic, params: Params, handoff: bool) -> Result<Valu
         case_path: params.case_path,
     };
     let copy = request.clone();
-    let mut report = tokio::task::spawn_blocking(move || {
+    let mut report = crate::telemetry::spawn_blocking(move || {
         if handoff {
             crate::continuity::handoff_critic(&copy)
         } else {
@@ -76,7 +76,7 @@ async fn evaluate(server: &Kritic, params: Params, handoff: bool) -> Result<Valu
             .map_err(|_|"Before curation, explicitly ignore permanent .kritic/session-state/ in the project; do not write private history into tracked files")?;
         let copy = request.clone();
         let (case, messages) =
-            tokio::task::spawn_blocking(move || crate::continuity::curation_input(&copy))
+            crate::telemetry::spawn_blocking(move || crate::continuity::curation_input(&copy))
                 .await
                 .map_err(|e| e.to_string())??;
         let protected: Vec<_> = case

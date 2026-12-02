@@ -50,8 +50,10 @@ fn terminal_receipt(dir: &Path) -> Result<Option<State>, String> {
     let status = receipt["job_status"]
         .as_str()
         .ok_or("terminal receipt missing job status")?;
-    if !matches!(status, "succeeded" | "failed" | "cancelled")
-        || (status == "succeeded") != successful
+    if !matches!(
+        status,
+        "succeeded" | "failed" | "cancelled" | "outcome_unknown"
+    ) || (status == "succeeded") != successful
         || receipt["success"] != successful
     {
         return Err("terminal receipt status is inconsistent with command evidence".into());
@@ -62,11 +64,33 @@ fn terminal_receipt(dir: &Path) -> Result<Option<State>, String> {
     }))
 }
 
+fn has_launch_claims(dir: &Path) -> Result<bool, String> {
+    let path = dir.join("batch/launches.json");
+    if !path.exists() {
+        return Ok(false);
+    }
+    let claims: Value = store::read(&path)?;
+    Ok(!claims.as_array().ok_or("invalid launch claims")?.is_empty())
+}
+fn unknown_after_evidence_failure(error: String) -> State {
+    State {
+        status: "outcome_unknown".into(),
+        error: Some(format!(
+            "{error}; launched operation lacks complete terminal evidence; inspect effects; never replay"
+        )),
+    }
+}
+
 fn observed_state(dir: &Path) -> Result<State, String> {
     let mut state: State = store::read(&dir.join("state.json"))?;
     if terminal(&state.status) {
         if let Some(receipt) = terminal_receipt(dir)? {
             return Ok(receipt);
+        }
+        if state.status != "outcome_unknown" && has_launch_claims(dir)? {
+            return Ok(unknown_after_evidence_failure(state.error.unwrap_or_else(
+                || "terminal mirror without durable receipt".into(),
+            )));
         }
         return Ok(state);
     }
@@ -130,6 +154,9 @@ pub(super) fn submit(cfg: &Config, plan: &mut Plan) -> Result<Value, String> {
             continue;
         }
         if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            if crate::pipeline::journal::legacy_only(&entry.path())? {
+                continue;
+            }
             let state = observed_state(&entry.path())?;
             if !terminal(&state.status) || state.status == "outcome_unknown" {
                 active += 1;
@@ -204,16 +231,71 @@ pub(super) fn snapshot(cfg: &Config, job_id: &str, after: Option<&str>) -> Resul
     } else {
         json!([])
     };
+    let plan: Plan = store::read(&dir.join("plan.json"))?;
+    let mut known_spawned = 0;
+    let mut unresolved = 0;
+    let mut denied_before_spawn = 0;
+    let claims = launches.as_array().ok_or("invalid launch claims")?;
+    if claims.iter().any(|index| {
+        index
+            .as_u64()
+            .is_none_or(|n| n >= plan.batch.commands.len() as u64)
+    }) {
+        return Err("invalid launch claim index".into());
+    }
+    for (index, command) in plan.batch.commands.iter().enumerate() {
+        let item = items
+            .as_array()
+            .and_then(|v| v.iter().find(|i| i["id"] == command.id));
+        let started = batch_dir.join(&command.id).join("process-started.json");
+        if !claims.contains(&json!(index)) && item.is_none() && !started.exists() {
+            if state.status == "outcome_unknown" {
+                unresolved += 1;
+            }
+            continue;
+        }
+
+        let proof = if started.is_file() {
+            let value: Value = store::read(&started)?;
+            value["pid"].as_u64().is_some_and(|pid| pid > 0)
+                && value["args"] == serde_json::json!(command.args)
+                && value["cwd"] == serde_json::json!(command.cwd)
+                && value["program"] == command.program
+        } else {
+            false
+        };
+        if proof
+            || item
+                .is_some_and(|i| i["process_started"] == true || i["exit_code"].as_i64().is_some())
+        {
+            known_spawned += 1;
+        } else if let Some(item) = item {
+            if item["process_started"] == false {
+                if item["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("command_gate_denied") || e.contains("during gate"))
+                {
+                    denied_before_spawn += 1;
+                }
+            } else {
+                unresolved += 1;
+            }
+        } else {
+            unresolved += 1;
+        }
+    }
     let cancel = dir.join("cancel.json").exists();
     let cursor = store::hash(
-        &json!({"state":state,"items":items,"launches":launches,"cancel_requested":cancel}),
+        &json!({"state":state,"items":items,"launches":launches,"known_spawned":known_spawned,"unresolved_spawns":unresolved,"denied_before_spawn":denied_before_spawn,"cancel_requested":cancel}),
     )?;
     let changed = after != Some(cursor.as_str());
     let commands = if changed { items } else { json!([]) };
+    let progress = super::progress::snapshot(&dir);
     Ok(
         json!({"tool":"job_run","job_id":job_id,"status":state.status,"terminal":terminal(&state.status),
         "changed":changed,"cursor":cursor,"cancel_requested":cancel,"error":state.error,
-        "commands":commands,"started_commands":launches.as_array().map_or(0,Vec::len),
+        "commands":commands,"started_commands":known_spawned,"known_spawned_commands":known_spawned,"claimed_commands":launches.as_array().map_or(0,Vec::len),"denied_before_spawn_commands":denied_before_spawn,"unknown_spawn_commands":unresolved,"spawn_coverage":"OS process creation receipts and terminal outcomes only; missing claim outcome is unknown, never proof of zero effects","progress":progress,
+        "changed_scope":"command outcomes, scheduling claims, process-start evidence and cancellation; inspect progress even when changed=false",
         "evidence_dir":dir,"receipt_path":if receipt.is_some(){Some(dir.join("receipt.json"))}else{None},
         "trace_path":dir.join("plan.json"),"automatic_retries":0,"goal_verified":false,
         "completion_scope":"command exits and capture only; verify declared task criteria against evidence","approval":null}),
@@ -263,6 +345,9 @@ pub(super) async fn worker(cfg: &Config, job_id: &str) -> Result<(), String> {
     serde_json::to_writer(&mut claim, &identity).map_err(|e| e.to_string())?;
     claim.flush().map_err(|e| e.to_string())?;
     claim.sync_all().map_err(|e| e.to_string())?;
+    // Monotonic phase knowledge survives loss of on-disk scheduling evidence.
+    // Only failures before this boundary can assert no process was admitted.
+    let mut may_have_launched = false;
     // Recheck enrollment without silently replacing the admitted program/cwd pins.
     let result = match prepare(cfg, &mut plan) {
         Ok(_) => {
@@ -276,19 +361,58 @@ pub(super) async fn worker(cfg: &Config, job_id: &str) -> Result<(), String> {
                     error: None,
                 },
             )?;
-            crate::clibatch::run_controlled(
-                cfg,
-                serde_json::to_value(&plan.batch).map_err(|e| e.to_string())?,
-                Some(dir.join("batch")),
-                Some(dir.join("cancel.json")),
-            )
-            .await
+            let batch = serde_json::to_value(&plan.batch).map_err(|e| e.to_string())?;
+            let execute = async {
+                crate::pipeline::execution::launch_check(cfg, &plan).await?;
+                may_have_launched = true;
+                if plan.authorization.starts_with("pipeline:") {
+                    return crate::clibatch::run_governed(
+                        cfg,
+                        batch,
+                        dir.join("batch"),
+                        dir.join("cancel.json"),
+                        plan.supervision.as_ref(),
+                        crate::pipeline::execution::command_gate(cfg, &plan)?,
+                    )
+                    .await;
+                }
+                match &plan.supervision {
+                    Some(policy) => {
+                        crate::clibatch::run_supervised(
+                            cfg,
+                            batch,
+                            dir.join("batch"),
+                            dir.join("cancel.json"),
+                            policy,
+                        )
+                        .await
+                    }
+                    None => {
+                        crate::clibatch::run_controlled(
+                            cfg,
+                            batch,
+                            Some(dir.join("batch")),
+                            Some(dir.join("cancel.json")),
+                        )
+                        .await
+                    }
+                }
+            };
+            super::progress::observe(&dir, &plan, execute).await
         }
         Err(error) => Err(error),
     };
     match result {
         Ok(mut receipt) => {
-            let status = if receipt["success"] == true {
+            let uncertain = receipt["complete"] != true
+                || receipt["commands"].as_array().is_none_or(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.is_null() || item["outcome_unknown"] == true)
+                });
+            let status = if uncertain {
+                "outcome_unknown"
+            } else if receipt["success"] == true {
                 "succeeded"
             } else if dir.join("cancel.json").exists() {
                 "cancelled"
@@ -309,13 +433,17 @@ pub(super) async fn worker(cfg: &Config, job_id: &str) -> Result<(), String> {
                 },
             )?;
         }
-        Err(error) => store::atomic_json(
-            &dir.join("state.json"),
-            &State {
-                status: "failed".into(),
-                error: Some(error),
-            },
-        )?,
+        Err(error) => {
+            let state = if may_have_launched || has_launch_claims(&dir)? {
+                unknown_after_evidence_failure(error)
+            } else {
+                State {
+                    status: "failed".into(),
+                    error: Some(error),
+                }
+            };
+            store::atomic_json(&dir.join("state.json"), &state)?;
+        }
     }
     drop(lease);
     Ok(())

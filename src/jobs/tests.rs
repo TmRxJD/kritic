@@ -42,6 +42,144 @@ fn stage(c: &Config, p: &mut Plan) -> PathBuf {
 }
 
 #[test]
+fn supervision_requires_explicit_unbounded_batch_and_preserves_legacy_plans() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    enroll(&c, t.path());
+    let mut p = plan(t.path(), "print('ok')");
+    assert!(
+        serde_json::to_value(&p)
+            .unwrap()
+            .get("supervision")
+            .is_none()
+    );
+    p.supervision = Some(Supervision {
+        max_runtime_s: None,
+    });
+    assert!(
+        prepare(&c, &mut p)
+            .unwrap_err()
+            .contains("batch.timeout_s=0")
+    );
+    p.batch.timeout_s = 0;
+    prepare(&c, &mut p).unwrap();
+    assert!(
+        crate::clibatch::validate(&p.batch).is_err(),
+        "ordinary blocking calls cannot become unbounded"
+    );
+    p.supervision.as_mut().unwrap().max_runtime_s = Some(0);
+    assert!(prepare(&c, &mut p).is_err());
+}
+
+#[tokio::test]
+async fn short_observation_does_not_cancel_or_replay_supervised_work() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    enroll(&c, t.path());
+    let marker = t.path().join("executions.txt");
+    let code = format!(
+        "import time;from pathlib import Path;p=Path({:?});p.write_text('once');print('started',flush=True);time.sleep(1.5);print('finished')",
+        marker.display().to_string()
+    );
+    let mut p = plan(t.path(), &code);
+    p.supervision = Some(Supervision {
+        max_runtime_s: None,
+    });
+    p.batch.timeout_s = 0;
+    let dir = stage(&c, &mut p);
+    let copy = c.clone();
+    let work = tokio::spawn(async move { worker(&copy, "test").await });
+    for _ in 0..100 {
+        if marker.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(marker.exists());
+    let first = runtime::snapshot(&c, "test", None).unwrap();
+    let observed = run(
+        &c,
+        Request::Wait {
+            job_id: "test".into(),
+            after: first["cursor"].as_str().unwrap().into(),
+            wait_ms: 50,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed["status"], "running");
+    assert_ne!(observed["progress"], Value::Null);
+    work.await.unwrap().unwrap();
+    assert_eq!(
+        runtime::snapshot(&c, "test", None).unwrap()["status"],
+        "succeeded"
+    );
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "once");
+    assert!(worker(&c, "test").await.is_err());
+    assert!(
+        std::fs::read_to_string(dir.join("batch/a/stdout.txt"))
+            .unwrap()
+            .contains("finished")
+    );
+}
+
+#[tokio::test]
+async fn supervised_jobs_honor_explicit_execution_and_child_deadlines() {
+    for child_deadline in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let c = cfg(t.path());
+        enroll(&c, t.path());
+        let mut p = plan(t.path(), "import time;time.sleep(10)");
+        p.supervision = Some(Supervision {
+            max_runtime_s: (!child_deadline).then_some(1),
+        });
+        p.batch.timeout_s = 0;
+        if child_deadline {
+            p.batch.commands[0].timeout_s = Some(1);
+        }
+        stage(&c, &mut p);
+        let start = std::time::Instant::now();
+        worker(&c, "test").await.unwrap();
+        let r = runtime::snapshot(&c, "test", None).unwrap();
+        assert_eq!(r["status"], "failed");
+        assert_eq!(r["commands"][0]["timed_out"], true);
+        assert!(start.elapsed().as_secs() < 8);
+    }
+}
+
+#[tokio::test]
+async fn delayed_dispatch_cannot_restart_an_expired_execution_budget() {
+    let t = tempfile::tempdir().unwrap();
+    let marker = t.path().join("must-not-run");
+    let params = crate::clirun::CliParams {
+        program: Some(python()),
+        args: vec![
+            "-c".into(),
+            format!(
+                "from pathlib import Path;Path({:?}).write_text('ran')",
+                marker.display().to_string()
+            ),
+        ],
+        ..Default::default()
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(10);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let result = crate::clirun::run_with_budget(
+        params,
+        Some(&t.path().join("evidence")),
+        Some(&t.path().join("cancel")),
+        crate::clirun::ExecutionBudget::Supervised(Some(deadline)),
+    )
+    .await;
+    assert!(result.timed_out);
+    assert!(result.error.unwrap().contains("before process start"));
+    assert!(
+        !marker.exists(),
+        "an expired job must not launch its next command"
+    );
+}
+
+#[test]
 fn enrollment_and_canonical_scope_are_required() {
     let t = tempfile::tempdir().unwrap();
     let c = cfg(t.path());
@@ -52,6 +190,43 @@ fn enrollment_and_canonical_scope_are_required() {
     assert!(prepare(&c, &mut p).is_err());
     p.job_id = "../escape".into();
     assert!(directory(&c, &p.job_id).is_err());
+}
+
+#[test]
+fn enrolled_mcp_calls_redirect_long_work_before_launch() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    let request = crate::clirun::CliParams {
+        program: Some(python()),
+        timeout_s: Some(600),
+        ..Default::default()
+    };
+    assert!(
+        preflight_sync(&c, &request).is_ok(),
+        "unenrolled hosts retain their contract"
+    );
+    enroll(&c, t.path());
+    let rejection: Value =
+        serde_json::from_str(&preflight_sync(&c, &request).unwrap_err()).unwrap();
+    assert_eq!(rejection["code"], "durable_job_required");
+    assert_eq!(rejection["execution_started"], false);
+    let short = crate::clirun::CliParams {
+        timeout_s: Some(30),
+        ..request.clone()
+    };
+    assert!(preflight_sync(&c, &short).is_ok());
+    let dry = crate::clirun::CliParams {
+        dry_run: true,
+        ..request.clone()
+    };
+    assert!(preflight_sync(&c, &dry).is_ok());
+    let mut config: Value = store::read(&c.home.join("execution.json")).unwrap();
+    config["sync_call_budget_s"] = json!(600);
+    store::atomic_json(&c.home.join("execution.json"), &config).unwrap();
+    assert!(
+        preflight_sync(&c, &request).is_ok(),
+        "operator's explicit host budget is honored"
+    );
 }
 
 #[tokio::test]
@@ -345,4 +520,183 @@ async fn strict_containment_is_opt_in_and_legacy_managed_launch_behavior_survive
         }
         assert_eq!(marker.exists(), !contained);
     }
+}
+
+#[tokio::test]
+async fn scheduled_without_spawn_or_terminal_proof_remains_unknown() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    enroll(&c, t.path());
+    let mut p = plan(t.path(), "print('never replay')");
+    let dir = stage(&c, &mut p);
+    std::fs::create_dir_all(dir.join("batch")).unwrap();
+    store::atomic_json(&dir.join("claim.json"), &json!({"pid":1,"start_time":0})).unwrap();
+    store::atomic_json(&dir.join("batch/launches.json"), &json!([0])).unwrap();
+    let status = run(
+        &c,
+        Request::Status {
+            job_id: "test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["status"], "outcome_unknown");
+    assert_eq!(status["claimed_commands"], 1);
+    assert_eq!(status["known_spawned_commands"], 0);
+    assert_eq!(status["unknown_spawn_commands"], 1);
+    assert!(!dir.join("batch/a/process-started.json").exists());
+}
+
+#[tokio::test]
+async fn failed_final_results_write_remains_unknown_and_consumes_capacity() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    enroll(&c, t.path());
+    let effect = t.path().join("effect");
+    let results = c.runs_dir.join("jobs/test/batch/results.json");
+    let code = format!(
+        "from pathlib import Path;Path({:?}).write_text('once');Path({:?}).mkdir();print('done')",
+        effect.display().to_string(),
+        results.display().to_string()
+    );
+    let mut p = plan(t.path(), &code);
+    let dir = stage(&c, &mut p);
+    worker(&c, "test").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&effect).unwrap(), "once");
+    let status = run(
+        &c,
+        Request::Status {
+            job_id: "test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["status"], "outcome_unknown", "{status}");
+    assert_eq!(status["known_spawned_commands"], 1);
+    assert!(
+        status["error"]
+            .as_str()
+            .unwrap()
+            .contains("reserve final evidence")
+    );
+    assert!(!dir.join("receipt.json").exists());
+    assert!(worker(&c, "test").await.is_err());
+    // A historical failed mirror without a terminal receipt cannot hide effects.
+    store::atomic_json(
+        &dir.join("state.json"),
+        &State {
+            status: "failed".into(),
+            error: Some("legacy evidence failure".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &c,
+            Request::Status {
+                job_id: "test".into()
+            }
+        )
+        .await
+        .unwrap()["status"],
+        "outcome_unknown"
+    );
+    store::atomic_json(&c.home.join("execution.json"), &json!({"version":1,"enabled":true,"allowed_roots":[t.path()],"allowed_programs":[python()],"max_active_jobs":1})).unwrap();
+    let mut next = plan(t.path(), "print('must not start while effects unknown')");
+    next.job_id = "second".into();
+    let error = run(&c, Request::Submit { plan: next }).await.unwrap_err();
+    assert!(
+        error.contains("active/unknown job limit reached"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(effect).unwrap(), "once");
+    assert!(!c.runs_dir.join("jobs/second").exists());
+}
+
+#[tokio::test]
+async fn start_receipt_write_failure_retains_typed_uncertainty_and_capacity() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    enroll(&c, t.path());
+    let mut p = plan(t.path(), "print('process created but capture may be lost')");
+    let dir = stage(&c, &mut p);
+    std::fs::create_dir_all(dir.join("batch/a/process-started.json")).unwrap();
+    worker(&c, "test").await.unwrap();
+    let status = run(
+        &c,
+        Request::Status {
+            job_id: "test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["status"], "outcome_unknown", "{status}");
+    let receipt: Value = store::read(&dir.join("receipt.json")).unwrap();
+    assert_eq!(receipt["commands"][0]["process_started"], true);
+    assert_eq!(receipt["commands"][0]["outcome_unknown"], true);
+    assert_eq!(receipt["commands"][0]["capture_complete"], false);
+    assert!(
+        receipt["commands"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("spawn receipt failed after process creation")
+    );
+    store::atomic_json(&c.home.join("execution.json"), &json!({"version":1,"enabled":true,"allowed_roots":[t.path()],"allowed_programs":[python()],"max_active_jobs":1})).unwrap();
+    let mut next = plan(t.path(), "print('must not start while outcome unknown')");
+    next.job_id = "second".into();
+    assert!(
+        run(&c, Request::Submit { plan: next })
+            .await
+            .unwrap_err()
+            .contains("active/unknown job limit reached")
+    );
+    assert!(worker(&c, "test").await.is_err());
+}
+
+#[tokio::test]
+async fn disappeared_launch_claim_cannot_erase_monotonic_effect_uncertainty() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    enroll(&c, t.path());
+    let effect = t.path().join("effect");
+    let batch = c.runs_dir.join("jobs/test/batch");
+    let code = format!(
+        "from pathlib import Path;Path({:?}).write_text('once');Path({:?}).mkdir();Path({:?}).unlink();print('done')",
+        effect.display().to_string(),
+        batch.join("results.json").display().to_string(),
+        batch.join("launches.json").display().to_string()
+    );
+    let mut p = plan(t.path(), &code);
+    let dir = stage(&c, &mut p);
+    worker(&c, "test").await.unwrap();
+    assert!(
+        !batch.join("launches.json").exists(),
+        "prove durable claim disappeared after effect"
+    );
+    assert_eq!(std::fs::read_to_string(&effect).unwrap(), "once");
+    let persisted: State = store::read(&dir.join("state.json")).unwrap();
+    assert_eq!(persisted.status, "outcome_unknown");
+    assert!(persisted.error.unwrap().contains("reserve final evidence"));
+    let observed = run(
+        &c,
+        Request::Status {
+            job_id: "test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed["status"], "outcome_unknown");
+    assert_eq!(observed["known_spawned_commands"], 1);
+    assert_eq!(observed["claimed_commands"], 0);
+    assert!(worker(&c, "test").await.is_err());
+    store::atomic_json(&c.home.join("execution.json"), &json!({"version":1,"enabled":true,"allowed_roots":[t.path()],"allowed_programs":[python()],"max_active_jobs":1})).unwrap();
+    let mut next = plan(t.path(), "print('must not start')");
+    next.job_id = "second".into();
+    assert!(
+        run(&c, Request::Submit { plan: next })
+            .await
+            .unwrap_err()
+            .contains("active/unknown job limit reached")
+    );
+    assert_eq!(std::fs::read_to_string(effect).unwrap(), "once");
 }

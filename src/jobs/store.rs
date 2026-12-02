@@ -50,6 +50,14 @@ pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), Str
 
 /// Kernel lock is released on process exit; there is no stale-lock-file takeover.
 pub(crate) fn lock(root: &Path) -> Result<File, String> {
+    // Durable journal publication includes fsync while holding this lock. A burst
+    // of publishers on a busy Windows volume can legitimately exceed two seconds.
+    // Keep a finite admission deadline without treating ordinary contention as a
+    // failed publication or retrying any partially completed operation.
+    lock_with_timeout(root, std::time::Duration::from_secs(30))
+}
+
+fn lock_with_timeout(root: &Path, timeout: std::time::Duration) -> Result<File, String> {
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let file = File::options()
         .read(true)
@@ -62,10 +70,45 @@ pub(crate) fn lock(root: &Path) -> Result<File, String> {
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 2 => {
-                std::thread::sleep(std::time::Duration::from_millis(10))
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < timeout => {
+                std::thread::sleep(
+                    std::time::Duration::from_millis(10)
+                        .min(timeout.saturating_sub(start.elapsed())),
+                )
             }
             Err(error) => return Err(format!("store busy or lock unavailable: {error}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn publisher_waits_for_a_slow_durable_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let held = lock(root.path()).unwrap();
+        let path = root.path().to_owned();
+        let (started, waiting) = std::sync::mpsc::channel();
+        let publisher = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            lock(&path)
+        });
+        waiting.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(2200));
+        drop(held);
+        publisher.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn busy_store_has_a_finite_deadline_without_taking_over() {
+        let root = tempfile::tempdir().unwrap();
+        let held = lock(root.path()).unwrap();
+        let error = lock_with_timeout(root.path(), Duration::from_millis(25)).unwrap_err();
+        assert!(error.contains("store busy or lock unavailable"));
+        drop(held);
+        assert!(lock(root.path()).is_ok());
     }
 }

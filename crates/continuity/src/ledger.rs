@@ -30,11 +30,39 @@ pub struct Entry {
 pub struct Reviewed {
     pub ledger: Ledger,
     pub acknowledgements: BTreeMap<String, String>,
+    /// Source capture digest and session for each verified entry ID.
+    pub source_occurrences: BTreeMap<String, (String, String)>,
     pub pins: Vec<FileRef>,
 }
 
 /// Verifies the complete bounded predecessor chain; earlier items cannot be deleted or rewritten.
 pub fn inspect(base: &Path, reference: &FileRef, task: &str) -> Result<Reviewed, String> {
+    inspect_with_budget(base, reference, task, 128_000_000, false)
+}
+
+/// Bounded local ledger read for a frequent observer. Only project-relative
+/// pins under the canonical base may be opened.
+pub fn inspect_focus(base: &Path, reference: &FileRef, task: &str) -> Result<Reviewed, String> {
+    inspect_with_budget(base, reference, task, 1_048_576, true)
+}
+
+fn inspect_with_budget(
+    base: &Path,
+    reference: &FileRef,
+    task: &str,
+    mut remaining: u64,
+    relative_only: bool,
+) -> Result<Reviewed, String> {
+    let mut load = |pin: &FileRef, limit: u64| {
+        if relative_only && (Path::new(&pin.path).is_absolute() || pin.path.contains(':')) {
+            return Err("Focus ledger only accepts project-relative evidence pins".into());
+        }
+        let bytes = evidence::verify(base, pin, limit.min(remaining))?;
+        if relative_only {
+            remaining = remaining.saturating_sub(bytes.len() as u64);
+        }
+        Ok::<_, String>(bytes)
+    };
     let mut pins = Vec::new();
     let mut next = Some(reference.clone());
     let mut chain: Vec<Ledger> = Vec::new();
@@ -43,7 +71,7 @@ pub fn inspect(base: &Path, reference: &FileRef, task: &str) -> Result<Reviewed,
         if chain.len() >= 32 || !hashes.insert(reference.sha256.clone()) {
             return Err("Ledger lineage exceeds 32 revisions or contains a cycle".into());
         }
-        let bytes = evidence::verify(base, &reference, 1_048_576)?;
+        let bytes = load(&reference, 1_048_576)?;
         let ledger: Ledger = serde_json::from_slice(&bytes).map_err(|e| format!("Ledger: {e}"))?;
         if ledger.version != 1
             || ledger.task_id != task
@@ -81,6 +109,7 @@ pub fn inspect(base: &Path, reference: &FileRef, task: &str) -> Result<Reviewed,
     }
     let ledger = chain.into_iter().next().ok_or("Missing ledger")?;
     let mut acknowledgements = BTreeMap::new();
+    let mut source_occurrences = BTreeMap::new();
     let mut sources = BTreeMap::new();
     let mut remaining_source_bytes = 128_000_000u64;
     for entry in &ledger.entries {
@@ -92,47 +121,52 @@ pub fn inspect(base: &Path, reference: &FileRef, task: &str) -> Result<Reviewed,
         }
         let key = (&entry.source_case.path, &entry.source_case.sha256);
         if let std::collections::btree_map::Entry::Vacant(slot) = sources.entry(key) {
-            let bytes = evidence::verify(base, &entry.source_case, 1_048_576)?;
+            let bytes = load(&entry.source_case, 1_048_576)?;
             let case: SessionCase = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             if case.task_id != task {
                 return Err("Ledger source belongs to another task".into());
             }
-            let bytes = evidence::verify(
-                base,
-                &case.capture.file,
-                64_000_000.min(remaining_source_bytes),
-            )?;
+            if relative_only && case.capture.format == crate::CaptureFormat::NormalizedJsonl {
+                return Err("Focus original intent requires a source-native capture format".into());
+            }
+            let bytes = load(&case.capture.file, 64_000_000.min(remaining_source_bytes))?;
             remaining_source_bytes = remaining_source_bytes.saturating_sub(bytes.len() as u64);
             let parsed = capture::parse(&case, &bytes)?;
             if !parsed.gaps.is_empty() {
                 return Err("Ledger source capture has unresolved coverage gaps".into());
             }
-            pins.extend([entry.source_case.clone(), case.capture.file]);
-            slot.insert(parsed);
+            pins.extend([entry.source_case.clone(), case.capture.file.clone()]);
+            slot.insert((parsed, case.capture.file.sha256, case.session_id));
         }
-        let event = sources[&key]
+        let (capture, source_sha256, session) = &sources[&key];
+        let event = capture
             .events
             .iter()
             .find(|e| e.id == entry.event_id)
             .ok_or("Ledger event is absent from original capture")?;
-        if !event.text.contains(&entry.quote)
-            || (matches!(entry.kind, FactKind::Requirement | FactKind::Correction)
-                && event.role != "user")
+        if (relative_only && event.text != entry.quote)
+            || (!relative_only && !event.text.contains(&entry.quote))
+            || (matches!(
+                entry.kind,
+                FactKind::Requirement | FactKind::Feedback | FactKind::Correction
+            ) && event.role != "user")
         {
             return Err("Ledger quote/role is not grounded in original evidence".into());
         }
         for artifact in &entry.artifacts {
-            evidence::verify(base, artifact, 20_000_000)?;
+            load(artifact, 20_000_000)?;
         }
         pins.extend(entry.artifacts.iter().cloned());
         acknowledgements.insert(
             entry.id.clone(),
             evidence::digest(&serde_json::to_vec(entry).map_err(|e| e.to_string())?),
         );
+        source_occurrences.insert(entry.id.clone(), (source_sha256.clone(), session.clone()));
     }
     Ok(Reviewed {
         ledger,
         acknowledgements,
+        source_occurrences,
         pins,
     })
 }

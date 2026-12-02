@@ -40,6 +40,9 @@ Batching grants no new permissions. Host hooks see an outer call, not necessaril
 every child; opaque commands remain the caller's responsibility. Do not use batch
 execution to bypass ownership, update checks, host approval or sandbox rules.
 The shared execution deadline defaults to 120 seconds (`timeout_s`, maximum 600).
+For long builds, use an enrolled supervised `job_run` plan instead of keeping a
+blocking batch call open: [durable check-ins](contained-execution.md#long-builds-supervise-execution-instead-of-extending-a-tool-call).
+The host's connection limit does not extend when the command timeout increases.
 Children receive at most the remaining time; unstarted work is skipped when the
 deadline expires. Process termination and stream collection add bounded cleanup time.
 
@@ -150,15 +153,6 @@ subscription quota reliably or start a fresh session without host support and
 authorization. Do not claim an account-wide saving from an output-size benchmark.
 
 ## Evidence motivating this change
-
-A local Tower Sim audit found 14 sessions with calls, approximately 12,000 tool
-calls and 24 million uncached input tokens. Of 9,935 host `exec` wrappers, 8,887
-contained one literal nested tool call; only 45 used explicit `Promise` batching.
-Tool outputs totaled approximately 40 million characters. No Kritic workflow or
-`cli_run` calls appeared in those logs. The main session averaged approximately
-236,000 input tokens per recorded model step, mostly cached. These observations
-describe that captured workload; they are not a general billing model or proof
-that all its work was unnecessary.
 
 The earlier [Git/CI workflow benchmark](tool-efficiency.md) measured a controlled
 small fixture. It did not establish that large real orchestrations would adopt

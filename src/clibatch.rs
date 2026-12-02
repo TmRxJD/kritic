@@ -2,6 +2,7 @@
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,7 +46,7 @@ pub struct Command {
     pub output: Projection,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BatchParams {
     #[serde(default)]
@@ -55,7 +56,8 @@ pub struct BatchParams {
     /// Default 1; explicitly request 2-4 only for independent work with sufficient resources.
     #[serde(default = "one")]
     pub concurrency: usize,
-    /// Shared execution deadline; each child receives at most the remaining time (1-600 seconds).
+    /// Shared deadline (1-600 seconds). Zero is reserved for explicitly supervised
+    /// job_run plans; ordinary cli_run batches reject it.
     #[serde(default = "timeout")]
     pub timeout_s: u64,
     /// Shared stdout/stderr preview budget across the entire batch (200-16000).
@@ -80,6 +82,10 @@ pub struct Item {
     pub evidence_dir: Option<String>,
     pub capture_complete: bool,
     pub duration_ms: u64,
+    pub process_started: bool,
+    pub outcome_unknown: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_gate: Option<crate::pipeline::context::Pin>,
 }
 
 fn parameters(command: &Command, dry_run: bool) -> CliParams {
@@ -169,6 +175,15 @@ pub(crate) fn validate(params: &BatchParams) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_supervised(params: &BatchParams) -> Result<(), String> {
+    if params.timeout_s != 0 {
+        return Err("supervised jobs require batch.timeout_s=0; use supervision.max_runtime_s for an explicit execution ceiling".into());
+    }
+    let mut bounded_shape = params.clone();
+    bounded_shape.timeout_s = timeout();
+    validate(&bounded_shape)
+}
+
 fn project(
     path: &Path,
     projection: &Projection,
@@ -215,10 +230,24 @@ async fn execute(
     dry_run: bool,
     chars: usize,
     cancel: Option<PathBuf>,
+    budget: crate::clirun::ExecutionBudget,
+    gate: Option<Arc<dyn crate::clirun::LaunchGate>>,
 ) -> Item {
-    let result =
-        crate::clirun::run_controlled(parameters(&command, dry_run), Some(&dir), cancel.as_deref())
-            .await;
+    let mut params = parameters(&command, dry_run);
+    if matches!(budget, crate::clirun::ExecutionBudget::Supervised(_)) {
+        params.env.insert(
+            "KRITIC_PROGRESS_FILE".into(),
+            dir.join("work-progress.json").display().to_string(),
+        );
+    }
+    let result = crate::clirun::run_guarded(
+        params,
+        Some(&dir),
+        cancel.as_deref(),
+        budget,
+        gate.as_deref().map(|g| (g, command.id.as_str())),
+    )
+    .await;
     item(command, &dir, result, chars, dry_run)
 }
 
@@ -241,6 +270,9 @@ fn item(command: Command, dir: &Path, result: CliResult, chars: usize, dry_run: 
         evidence_dir: result.evidence_dir,
         capture_complete: result.capture_complete,
         duration_ms: result.duration_ms,
+        process_started: result.process_started,
+        outcome_unknown: result.outcome_unknown,
+        launch_gate: result.launch_gate,
     };
     if !dry_run && item.evidence_dir.is_some() {
         for (name, output, is_stdout) in [
@@ -285,6 +317,9 @@ fn skipped(command: &Command, reason: &str) -> Item {
         evidence_dir: None,
         capture_complete: false,
         duration_ms: 0,
+        process_started: false,
+        outcome_unknown: false,
+        launch_gate: None,
     }
 }
 
@@ -316,6 +351,41 @@ pub(crate) async fn run_controlled(
     dir: Option<PathBuf>,
     cancel: Option<PathBuf>,
 ) -> Result<Value, String> {
+    run_execution(cfg, value, dir, cancel, None, None).await
+}
+
+pub(crate) async fn run_supervised(
+    cfg: &Config,
+    value: Value,
+    dir: PathBuf,
+    cancel: PathBuf,
+    policy: &crate::jobs::Supervision,
+) -> Result<Value, String> {
+    run_execution(cfg, value, Some(dir), Some(cancel), Some(policy), None).await
+}
+
+/// Governed callers cannot silently fall back to ordinary batch execution.
+pub(crate) async fn run_governed(
+    cfg: &Config,
+    value: Value,
+    dir: PathBuf,
+    cancel: PathBuf,
+    supervision: Option<&crate::jobs::Supervision>,
+    gate: Option<Arc<dyn crate::clirun::LaunchGate>>,
+) -> Result<Value, String> {
+    let gate =
+        gate.ok_or("required per-command launch callback unavailable; no commands started")?;
+    run_execution(cfg, value, Some(dir), Some(cancel), supervision, Some(gate)).await
+}
+
+async fn run_execution(
+    cfg: &Config,
+    value: Value,
+    dir: Option<PathBuf>,
+    cancel: Option<PathBuf>,
+    supervision: Option<&crate::jobs::Supervision>,
+    gate: Option<Arc<dyn crate::clirun::LaunchGate>>,
+) -> Result<Value, String> {
     let params: BatchParams =
         serde_json::from_value(value).map_err(|e| format!("invalid cli_run batch: {e}"))?;
     if params.schema {
@@ -327,7 +397,16 @@ pub(crate) async fn run_controlled(
             "contract":"Declare scopes/permissions for every child. Commands run once. Explicit concurrency only; failed dependencies skip. Full captured streams are saved; projections are not complete evidence. No host-native calls are intercepted."}),
         );
     }
-    validate(&params)?;
+    if supervision.is_some() {
+        validate_supervised(&params)?;
+    } else {
+        validate(&params)?;
+    }
+    // One clock covers durable launch writes, scheduling and child setup.
+    let start = tokio::time::Instant::now();
+    let deadline = supervision
+        .map_or(Some(params.timeout_s), |policy| policy.max_runtime_s)
+        .map(|seconds| start + std::time::Duration::from_secs(seconds));
     let dir = dir.unwrap_or_else(|| crate::vision::run_dir(cfg, "cli_batch"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("reserve batch evidence: {e}"))?;
     std::fs::write(
@@ -341,7 +420,6 @@ pub(crate) async fn run_controlled(
     let chars = params.max_output_chars / (params.commands.len() * 2);
     let mut failed = false;
     let mut orchestration_error: Option<String> = None;
-    let start = std::time::Instant::now();
     while items.iter().any(Option::is_none) {
         for (index, command) in params.commands.iter().enumerate() {
             if items[index].is_some() || launched.contains(&index) {
@@ -358,8 +436,9 @@ pub(crate) async fn run_controlled(
                 ));
                 continue;
             }
-            let remaining = params.timeout_s.saturating_sub(start.elapsed().as_secs());
-            if remaining == 0 {
+            let remaining =
+                deadline.map(|limit| limit.saturating_duration_since(tokio::time::Instant::now()));
+            if remaining.is_some_and(|limit| limit.is_zero()) {
                 items[index] = Some(skipped(
                     command,
                     "batch execution deadline reached; command not executed",
@@ -394,12 +473,17 @@ pub(crate) async fn run_controlled(
                 continue;
             }
             let mut command = command.clone();
-            command.timeout_s = Some(
-                command
-                    .timeout_s
-                    .unwrap_or(crate::clirun::DEFAULT_TIMEOUT_S)
-                    .min(remaining),
-            );
+            let budget = if supervision.is_some() {
+                crate::clirun::ExecutionBudget::Supervised(deadline)
+            } else {
+                command.timeout_s = Some(
+                    command
+                        .timeout_s
+                        .unwrap_or(crate::clirun::DEFAULT_TIMEOUT_S)
+                        .min(remaining.map_or(0, |limit| limit.as_secs().max(1))),
+                );
+                crate::clirun::ExecutionBudget::Bounded
+            };
             let child_dir = dir.join(&command.id);
             let dry_run = params.dry_run;
             launched.insert(index);
@@ -417,10 +501,11 @@ pub(crate) async fn run_controlled(
                 continue;
             }
             let signal = cancel.clone();
+            let gate = gate.clone();
             jobs.spawn(async move {
                 (
                     index,
-                    execute(command, child_dir, dry_run, chars, signal).await,
+                    execute(command, child_dir, dry_run, chars, signal, budget, gate).await,
                 )
             });
         }
@@ -496,6 +581,23 @@ mod tests {
     }
     fn python(id: &str, code: &str) -> Value {
         json!({"id":id,"program":"python","args":["-c",code]})
+    }
+
+    #[tokio::test]
+    async fn governed_batch_refuses_missing_callback_before_any_effect() {
+        let root = tempfile::tempdir().unwrap();
+        let error = run_governed(
+            &cfg(root.path()),
+            json!({"commands":[python("never", "raise Exception('must not launch')")]}),
+            root.path().join("batch"),
+            root.path().join("cancel.json"),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("required per-command launch callback unavailable"));
+        assert!(!root.path().join("batch").exists());
     }
 
     #[tokio::test]

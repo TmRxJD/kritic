@@ -106,6 +106,13 @@ fn guide(tool: &str) -> Result<Guide, String> {
             "staleness.md",
             "Use kritic staleness --schema. Derive explicit test roots/pattern, canonical owners, test/input review hashes and fixture consumers from actual repository contracts. CLI check is read-only; sync is dry-run unless --write. Never auto-refresh review hashes or rewrite assertions to match broken code.",
         ),
+        "config_critic" => (
+            Some("config"),
+            Some(".kritic/repository.toml"),
+            false,
+            "config-critic.md",
+            "Use kritic config-critic schema. Enroll a bounded source corpus and canonical typed resolver, then supply independent run identities and hash-pinned observations from actual consumers for parity.",
+        ),
         "invariant_critic" => (
             Some("invariants"),
             Some(".kritic/test-contracts.toml"),
@@ -119,6 +126,27 @@ fn guide(tool: &str) -> Result<Guide, String> {
             true,
             "framing.md",
             "Use kritic framing --schema and examples/debug-case.json for structure. Create a case from actual reproduction, pinned observations, configuration ownership and hypotheses; synthetic example evidence cannot diagnose this project.",
+        ),
+        "feature_metrics" => (
+            None,
+            None,
+            false,
+            "feature-telemetry.md",
+            "Read retained content-free feature telemetry and recording health; no model or project manifest is required. Configure telemetry.level and inspect dropped/write_errors before interpreting gaps. Bytes are not host tokens or verified savings.",
+        ),
+        "architecture_critic" | "compartment_activate" | "architecture_trace" => (
+            Some("architecture"),
+            Some(".kritic/ungrep.toml"),
+            true,
+            "ungrep.md",
+            "Declare bounded corpus, layers and exact resource bindings using docs/ungrep.md and examples/ungrep. Run kritic ungrep to create/update source-pinned compartment memory. Activate named compartments or trace exact symbols; refresh stale source before use. Architecture findings are advisory only.",
+        ),
+        "continuity_critic" => (
+            Some("architecture"),
+            None,
+            false,
+            "ungrep.md",
+            "Supply repository-relative path and exactly one unique anchor or one-based line; use expected_sha256 when continuing a prior edit. Inspect bounded surrounding context and evidence-backed local style. Proposed text means insertion before the anchor line; no repository-wide style assumptions.",
         ),
         "session_critic" | "handoff_critic" => (
             Some("sessions"),

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 mod discovery;
 mod parser;
+pub(crate) use parser::is_completion_wait;
 
 use discovery::{auto_paths, configured_roots, initial_identity, project_roots};
 
@@ -59,6 +60,9 @@ struct Metrics {
     promise_batches: u64,
     polls: u64,
     repeated_inputs: u64,
+    completion_waits: u64,
+    repeated_completion_waits: u64,
+    repeated_work_candidates: u64,
     schema_chars: u64,
     local_task_refs: u64,
     batch_refs: u64,
@@ -89,6 +93,13 @@ impl Metrics {
         self.promise_batches = self.promise_batches.saturating_add(rhs.promise_batches);
         self.polls = self.polls.saturating_add(rhs.polls);
         self.repeated_inputs = self.repeated_inputs.saturating_add(rhs.repeated_inputs);
+        self.completion_waits = self.completion_waits.saturating_add(rhs.completion_waits);
+        self.repeated_completion_waits = self
+            .repeated_completion_waits
+            .saturating_add(rhs.repeated_completion_waits);
+        self.repeated_work_candidates = self
+            .repeated_work_candidates
+            .saturating_add(rhs.repeated_work_candidates);
         self.schema_chars = self.schema_chars.saturating_add(rhs.schema_chars);
         self.local_task_refs = self.local_task_refs.saturating_add(rhs.local_task_refs);
         self.batch_refs = self.batch_refs.saturating_add(rhs.batch_refs);
@@ -613,6 +624,11 @@ fn collect_from_roots(
         let mut metrics = *metrics;
         if !inputs.insert((bucket_key(identity), input.clone())) {
             metrics.repeated_inputs += 1;
+            if metrics.completion_waits > 0 {
+                metrics.repeated_completion_waits += 1;
+            } else {
+                metrics.repeated_work_candidates += 1;
+            }
         }
         let b = bucket(&mut buckets, identity);
         b.metrics.add(&metrics);

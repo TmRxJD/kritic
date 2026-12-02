@@ -1,23 +1,29 @@
 //! The `kritic` command line. With no subcommand, kritic runs as an MCP server on stdio (that is
 //! how MCP clients start it); in a terminal it prints a short guide instead of waiting silently.
 
+pub mod builder;
+pub mod config_critic;
 pub mod context;
 pub mod debt;
 pub mod detect;
 pub mod doctor;
 pub mod execution;
 pub mod fetch;
+pub mod focus;
 pub mod framing;
 pub mod history;
+pub mod pipeline;
 pub mod prompt;
 pub mod register;
 pub mod repository;
 pub mod session;
 pub mod setup;
 pub mod staleness;
+pub mod telemetry;
 pub mod timeline;
 pub mod token_critic;
 pub mod ui;
+pub mod ungrep;
 
 use clap::{Args, Parser, Subcommand};
 
@@ -38,6 +44,10 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
+    /// Versioned intake, verified ACS context, and durable foundation timeline.
+    Pipeline(pipeline::PipelineArgs),
+    /// Read per-feature telemetry without running a model or ingesting conversations.
+    Telemetry(telemetry::TelemetryArgs),
     /// Install deterministic tools (models optional), write the config, connect Claude Code / Hermes
     Setup(setup::SetupArgs),
     /// Check every feature and say what to fix
@@ -56,12 +66,20 @@ pub enum Cmd {
     Contract(ContractArgs),
     /// Enforce scoped commits and repository-owned code organization policy
     Repository(repository::RepositoryArgs),
+    /// Review a proposed function contract or staged changes for reuse
+    Builder(builder::BuilderArgs),
+    /// Audit declared configuration ownership and pinned runtime consumption.
+    ConfigCritic(config_critic::ConfigCriticArgs),
     /// Optional, unverified review history and sanitized jcode-format export; never cached approval.
     History(history::HistoryArgs),
     /// Rank maintenance and dependency update candidates (network only with --online).
     Debt(debt::DebtArgs),
     /// Check debugging evidence and problem framing; never approves a diagnosis.
     Framing(framing::FramingArgs),
+    /// Inspect a bounded observation window and source-verified human intent.
+    Focus(focus::FocusArgs),
+    /// Maintain evidence-backed architecture beliefs and report advisory drift.
+    Ungrep(ungrep::UngrepArgs),
     /// Review session limits or a pinned handoff; automatic lifecycle control is separate.
     Session(session::SessionArgs),
     /// Review stdin as a prompt or augment a native UserPromptSubmit event

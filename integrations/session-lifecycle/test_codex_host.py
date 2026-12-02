@@ -1,4 +1,7 @@
+from contextlib import closing
+import hashlib
 import json
+import sqlite3
 from pathlib import Path
 import sys
 import os
@@ -6,8 +9,10 @@ import os
 import subprocess  # nosec B404
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from codex_host import handle
+from lifecycle import digest
 from deploy_codex import install
 
 
@@ -30,6 +35,125 @@ class CodexHostTests(unittest.TestCase):
         payload = dict(hook_event_name=event, session_id='thread', cwd=str(self.root), turn_id='turn')
         payload.update(values)
         return handle(payload, self.enrollment, self.enrollment_path)
+
+    def native_hook(self, event, **values):
+        payload = dict(hook_event_name=event, session_id='thread', cwd=str(self.root), turn_id='turn',
+                       transcript_path=None, model='fixture', permission_mode='default')
+        payload.update(values)
+        before = json.loads(json.dumps(payload))
+        result = handle(payload, self.enrollment, self.enrollment_path)
+        self.assertEqual(payload, before)
+        return result
+
+    def enroll_focus(self, thread='thread', actor='root:thread'):
+        self.cfg['mode'] = 'observe'
+        self.policy_path.write_text(json.dumps(self.cfg))
+        project = self.enrollment['projects'][0]
+        project['focus'] = dict(project='project', thread=thread, actor=actor,
+                                stream='focus.jsonl', notice='notice.json')
+        return dict(project='project', thread=thread, actor=actor, task='task')
+
+    def focus_rows(self):
+        return [json.loads(row) for row in (self.root / 'focus.jsonl').read_bytes().splitlines()]
+
+    def checked_receipt(self, row):
+        receipt = row['observed']['receipt']
+        data = (self.root / receipt['path']).read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(), receipt['sha256'])
+        return json.loads(data)
+
+    def test_native_root_prompt_tools_boundary_and_ack_are_explicitly_scoped(self):
+        scope = self.enroll_focus()
+        self.assertEqual(self.native_hook('UserPromptSubmit', prompt='Exact human input')[0], {})
+        self.native_hook('PostToolUse', tool_use_id='wait', tool_name='write_stdin',
+                         tool_input={'yield_time_ms': 30000}, tool_response={})
+        output, result = self.native_hook('Stop', stop_hook_active=False, last_assistant_message=None)
+        self.assertEqual(output, {})
+        boundary = result['focus_boundary']
+        self.assertEqual(boundary['delivery'], 'boundary_observed_delivery_unverified')
+        self.assertEqual((boundary['thread'], boundary['actor'], boundary['turn_id']),
+                         ('thread', 'root:thread', 'turn'))
+        rows = self.focus_rows()
+        self.assertEqual([row['id'] for row in rows], ['human:turn', 'tool:wait', 'boundary:turn'])
+        self.assertTrue(all(row['scope'] == scope for row in rows))
+        for row in (rows[0], rows[-1]):
+            receipt = self.checked_receipt(row)
+            self.assertEqual(receipt['session_id'], 'thread')
+            self.assertEqual(receipt['focus_scope'], scope)
+            self.assertNotIn('agent_id', receipt)
+            self.assertNotIn('thread_id', receipt)
+        self.assertNotIn('focus_boundary', self.native_hook(
+            'Stop', stop_hook_active=True, last_assistant_message=None)[1])
+        self.assertNotIn('focus_boundary', self.native_hook(
+            'Stop', stop_hook_active=False, last_assistant_message=None,
+            agent_id='thread', agent_type='worker')[1])
+
+        raw = (self.root / 'focus.jsonl').read_bytes()
+        key = 'a' * 64
+        notice = dict(version=1, active=True, scope=scope, key=key, observed_bytes=len(raw),
+                      source_rows=[dict(id=rows[0]['id'], offset=0,
+                                        sha256=hashlib.sha256(raw.splitlines(keepends=True)[0]).hexdigest())],
+                      signal='applicable_feedback')
+        (self.root / 'notice.json').write_text(json.dumps(notice))
+        tool = dict(tool_name='Read', tool_input={})
+        for index, invalid in enumerate((
+                dict(session_id='other'),
+                dict(agent_id='child', agent_type='worker'),
+                dict(agent_id='child'),
+                dict(agent_id=None, agent_type='worker'),
+                dict(thread_id='thread'),
+                dict(thread_id='child'),
+                dict(turn_id=''))):
+            self.assertEqual(self.native_hook(
+                'PreToolUse', tool_use_id=f'foreign-{index}', **tool, **invalid)[0], {})
+        with self.assertRaisesRegex(ValueError, 'Expected bounded nonempty text'):
+            self.native_hook('PreToolUse', tool_use_id='missing-session', session_id='', **tool)
+        output, _ = self.native_hook('PreToolUse', tool_use_id='eligible', **tool)
+        context = output['hookSpecificOutput']['additionalContext']
+        ack = json.loads(context.split(' Acknowledge receipt with focus_critic ', 1)[1])
+        self.assertEqual(self.native_hook('PreToolUse', tool_use_id='duplicate-notice', **tool)[0], {})
+        acknowledge = dict(tool_name='mcp__kritic__focus_critic', tool_input=ack)
+        db_path = self.root / 'state.sqlite3'
+
+        def acknowledgement():
+            with closing(sqlite3.connect(db_path)) as db:
+                return db.execute('SELECT turn,tool,ack FROM focus_notices').fetchone()
+
+        for index, invalid in enumerate((
+                dict(session_id='other'), dict(agent_id='child', agent_type='worker'),
+                dict(thread_id='thread'), dict(agent_type='worker'))):
+            self.native_hook('PreToolUse', tool_use_id=f'wrong-ack-{index}', **acknowledge, **invalid)
+            self.assertEqual(acknowledgement(), ('turn', 'eligible', None))
+        self.native_hook('PreToolUse', tool_use_id='ack', **acknowledge)
+        self.native_hook('PreToolUse', tool_use_id='duplicate-ack', **acknowledge)
+        self.assertEqual(acknowledgement(), ('turn', 'eligible', 'ack'))
+
+    def test_native_subagent_stop_and_prompt_preserve_shared_session_and_child(self):
+        child = dict(agent_id='child', agent_type='worker')
+        scope = self.enroll_focus(thread='child', actor='subagent:thread:child')
+        boundary = dict(stop_hook_active=False, last_assistant_message=None, agent_transcript_path=None)
+        self.assertEqual(self.native_hook('SubagentStop', **boundary), ({}, None))
+        self.assertEqual(self.native_hook('SubagentStop', **boundary, agent_id='child'), ({}, None))
+        self.assertEqual(self.native_hook('SubagentStop', **boundary,
+                                          agent_id='sibling', agent_type='worker'), ({}, None))
+        self.assertEqual(self.native_hook('SubagentStop', **boundary, **child,
+                                          session_id='other'), ({}, None))
+        self.native_hook('UserPromptSubmit', prompt='Root prompt stays outside child scope')
+        self.native_hook('UserPromptSubmit', prompt='Child prompt', **child)
+        output, result = self.native_hook('SubagentStop', **boundary, **child)
+        self.assertEqual(output, {})
+        self.assertEqual(set(result), {'focus_boundary'})
+        seen = result['focus_boundary']
+        self.assertEqual((seen['thread'], seen['actor']), ('child', 'subagent:thread:child'))
+        rows = self.focus_rows()
+        self.assertEqual([row['id'] for row in rows], ['human:turn', 'boundary:turn'])
+        for row in rows:
+            receipt = self.checked_receipt(row)
+            self.assertEqual(receipt['session_id'], 'thread')
+            self.assertEqual(receipt['agent_id'], 'child')
+            self.assertEqual(receipt['agent_type'], 'worker')
+            self.assertEqual(receipt['focus_scope'], scope)
+            self.assertNotIn('thread_id', receipt)
 
     def model(self, request, attempt=1, **extra):
         return self.hook('PostModelRequest', thread_id='thread', request_id=request,

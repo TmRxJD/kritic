@@ -138,12 +138,19 @@
 # log = "~/.kritic/logs/calls.jsonl"            # KRITIC_LOG: audit log; model_usage.jsonl and laya.log sit beside it
 # runs_dir = "~/.kritic/runs"                   # KRITIC_RUNS_DIR: screenshots and full results (full_result paths)
 
+[telemetry]
+# Bounded, content-free feature usage. See docs/feature-telemetry.md for coverage and loss reporting.
+# level = "features"                           # KRITIC_TELEMETRY_LEVEL: off, aggregate, features, stages
+# segment_bytes = 2000000                      # KRITIC_TELEMETRY_SEGMENT_BYTES: 16 KiB–16 MiB per segment
+# max_segments = 8                             # KRITIC_TELEMETRY_MAX_SEGMENTS: 1–64 per process; recording stops at the limit
+
 [tools]
 # MCP tools not offered to the client, applied after capability toggles.
 # Unknown names are config errors; disabled tools cannot be called through MCP.
 # disabled = []                       # KRITIC_DISABLED_TOOLS (comma-separated)
 
 [capabilities]
+# architecture = false # KRITIC_CAP_ARCHITECTURE: opt-in Ungrep memory, activation, continuity and scoped traces; docs/ungrep.md
 # prompts = false # KRITIC_CAP_PROMPTS: advisory prompt intake, separate opt-in
 # sessions = false # KRITIC_CAP_SESSIONS: review only; automatic lifecycle enrollment is separate.
 # staleness = false                            # KRITIC_CAP_STALENESS: model-free test/canonical-source audit; CLI works without enabling MCP

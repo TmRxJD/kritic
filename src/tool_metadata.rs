@@ -6,6 +6,21 @@ pub(crate) const INSTRUCTIONS: &str = "TEST RELEASE: independently validate find
 
 pub(crate) fn description(name: &str) -> Option<&'static str> {
     Some(match name {
+        "architecture_critic" => {
+            "Maintain explicit-corpus architectural observations and deterministic beliefs. Advisory contradictions only; docs/ungrep.md. Kev annotations optional."
+        }
+        "compartment_activate" => {
+            "Activate named repository compartments into a bounded source-verified belief/evidence packet. Question routing optionally uses typed Kev; no conversation history."
+        }
+        "continuity_critic" => {
+            "Inspect a hash-pinned insertion neighborhood and local style evidence; compare optional proposed text. Bounded context, advisory findings, no generic style mandate."
+        }
+        "architecture_trace" => {
+            "Trace one exact symbol through source-backed call/read/write relationships inside explicit compartments. Bounded ACS graph; static evidence is not runtime execution."
+        }
+        "feature_metrics" => {
+            "Read bounded per-feature telemetry and live recording health. request={schema:true} gives its compact contract. Bytes are not host tokens or savings."
+        }
         "status" => {
             "Check configuration and health; base_dir adds read-only per-tool setup actions. start=true may start an owned reviewer; external services are never started."
         }
@@ -38,6 +53,9 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
         }
         "staleness_critic" => {
             "Audit declared test inventory, canonical owners, review hashes and JSON fixtures. Read-only; changed inputs require review, never automatic test blessing. No execution or semantic approval."
+        }
+        "config_critic" => {
+            "Review opt-in canonical configuration, bypass candidates and typed consumption from two pinned producer artifacts. No commands or models run. See docs/config-critic.md."
         }
         "invariant_critic" => {
             "Audit declared key-boundary invariants, release guards, failure policies and negative-test bindings using the canonical test manifest. Textual presence is not execution or semantic approval."
@@ -110,7 +128,7 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
             "Read-only session usage critique and conditional savings scenarios; no model. request={schema:true} gives its contract. Periodic use is opt-in; missing telemetry is not zero or billing."
         }
         "job_run" => {
-            "Opt-in once-only command jobs: submit, bounded wait, status, cancel. No model or automatic retries. request={action:'schema'} gives enrollment, limits and evidence contract."
+            "Durable jobs: submit once; wait/status/cancel by ID. Long work: supervision:{} + batch.timeout_s:0. Heartbeat/progress/ETA; no models/retries. request={action:'schema'} for enrollment."
         }
         "agent_mailbox" => {
             "Explicit local mailbox: validate messages, coalesce progress, retain results and read deltas. No native session injection. request={action:'schema'} gives the contract."

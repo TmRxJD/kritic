@@ -88,6 +88,10 @@ invent a passing contract. Checks are read-only. Fixture synchronization is a se
 explicit operation and never establishes test freshness or semantic correctness.
 [Setup and evidence limits](staleness.md).
 
+`capabilities.config` defaults to false. Enable it or set `KRITIC_CAP_CONFIG=true` and
+reconnect to expose `config_critic`. The standalone CLI audits project policy and producer
+evidence without enabling MCP. See the [configuration critic](config-critic.md).
+
 `review.backend`: off, local, cloud, or explicitly selected auto (discover local installation
 only; never fall back to cloud). `kev.backend` is a legacy alias; conflicting values disable
 inference and produce a config diagnostic. Fresh installs default to off. Invalid backend and
@@ -153,3 +157,95 @@ Cloud provider examples: [cloud.md](cloud.md). Contract execution is a separate 
 For Apple Silicon, see [native MLX setup and profiles](mac-mlx.md). `kev.local_runtime`
 selects `laya` (default) or `mlx`; native endpoint/checkpoint/base/dtype are explicit,
 loopback-only, externally managed and never inherit laya Q8 calibration.
+
+
+## Required standalone companions
+
+Operational CLI commands and MCP startup require WSNH contract v1 and Researcher
+contract v1. Researcher covers bounded local repositories, logs, supplied files,
+artifacts and authoritative external sources; it does not require internet search.
+Both skills remain usable independently of Kritic. Kritic uses the existing
+standalone WSNH Python validator; no model runs during dependency checks.
+
+Place a reviewed `companions.json` in the Kritic home (`KRITIC_HOME`, normally
+`~/.kritic`). The manifest has exactly these fields:
+
+```json
+{
+  "version": 1,
+  "wsnh_contract": 1,
+  "researcher_contract": 1,
+  "python": "/absolute/path/to/python",
+  "wsnh": {
+    "skill": { "path": "/absolute/wsnh/SKILL.md", "sha256": "actual lowercase SHA-256" },
+    "companion": { "path": "/absolute/wsnh/companion.py", "sha256": "actual lowercase SHA-256" },
+    "validator": { "path": "/absolute/wsnh/validator.py", "sha256": "actual lowercase SHA-256" },
+    "schema": { "path": "/absolute/wsnh/plan.schema.json", "sha256": "actual lowercase SHA-256" }
+  },
+  "researcher": {
+    "skill": { "path": "/absolute/researcher/SKILL.md", "sha256": "actual lowercase SHA-256" }
+  }
+}
+```
+
+The example is a shape, not an installable manifest. Use existing absolute local
+paths and the actual SHA-256 of each reviewed file. Companion and validator must
+be the matching standalone pair in one directory. The runtime `--schema` response
+must equal the pinned schema and expose the v1 Researcher evidence contract.
+Pins establish byte identity and reviewed configuration, not skill quality,
+research truth, host attestation or task admission. Do not blindly rehash a
+changed dependency to suppress a mismatch; review and install the compatible
+source first. Existing coordinator installation does not create this core manifest.
+The required dependency manifest also does not register an evaluator plugin.
+For supported project discovery, copy the reviewed installer-generated WSNH
+manifest (with the exact installed companion entrypoint) to
+`.kritic/plugins/wsnh.toml` within authorized scope, then check `plugin_list`.
+The repository source manifest uses a relative command and is suitable only for
+that checkout. Packaged, core-verified and discoverable are separate observations.
+
+`kritic doctor` reports missing, incompatible and tampered dependencies with
+repair details. `--help`, `--version`, setup, registration, uninstall, key management
+and telemetry diagnostics remain available for recovery. Operational CLI work
+stops before dispatch or model warmup when verification fails. MCP startup fails
+with the same repair; already connected MCP sessions recheck pins before each
+operational tool call. The existing `status` diagnostic remains available in an
+already connected session. Each observation reads actual manifest and source
+pins; only successful standalone protocol probes are cached by those identities.
+Changing or deleting a dependency invalidates reuse; failed probes are never cached.
+
+### Researcher provenance before Ungrep
+
+Ungrep's manifest accepts `research_plan = ".kritic/research.json"` (the default).
+This file is a full existing WSNH v1 evidence document, validated by the same
+standalone companion used by coordinator admission. A receipt wrapper alone is
+insufficient: reference the full plan artifact. This standalone validation does
+not grant worker admission. Reuse an existing current plan; Kritic does not invent
+research or automatically regenerate its provenance.
+
+The plan must contain `research.disposition = "applied"` and authority pins matching
+the required Researcher and WSNH skills. `not_applicable` cannot authorize discovery.
+Its `research.corpus` must reference a pinned JSON corpus snapshot with:
+
+```json
+{
+  "root": "/canonical/absolute/project",
+  "config_sha256": "actual SHA-256 of the consumed Ungrep manifest",
+  "source_inventory": {
+    "src/lib.rs": "actual SHA-256 of this current source"
+  }
+}
+```
+
+The snapshot is ordinary WSNH corpus evidence, not another research receipt.
+Its canonical root, consumed configuration and exact complete source inventory
+must match the current bounded Ungrep corpus, including added and deleted files.
+This content identity covers dirty working-tree revisions as well as committed
+ones. The full validator also checks every plan pin. Failure occurs before the
+Ungrep writer directory, model, classifications or snapshots are created.
+
+Models retain the validated plan pin and required companion identity. Activation
+and tracing reject missing or stale provenance and changed source inventories.
+Earlier persisted observations are explicitly unverified/migration-needed; retain
+their snapshots, supply current research and rerun analysis. No legacy observations
+are silently granted provenance. A valid hash and schema do not prove that a
+researcher's prose or substantive claims are true.

@@ -1,5 +1,6 @@
 //! Opt-in, once-only command jobs. Observation never starts or replays commands.
 mod launch;
+mod progress;
 mod runtime;
 pub(crate) mod store;
 #[cfg(test)]
@@ -17,8 +18,11 @@ fn wait_default() -> u64 {
 fn jobs_default() -> usize {
     2
 }
+fn sync_budget_default() -> u64 {
+    240
+}
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub job_id: String,
@@ -30,7 +34,19 @@ pub struct Plan {
     pub input_revision: String,
     /// Task expectations for the frontier to verify; command exits alone are insufficient.
     pub completion_criteria: Vec<String>,
+    /// Explicit long-job mode. Requires batch.timeout_s=0. Client wait limits
+    /// remain short; an optional execution ceiling is independent of check-ins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervision: Option<Supervision>,
     pub batch: BatchParams,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Supervision {
+    /// Optional hard execution ceiling (1 second to 7 days). Omit to run until
+    /// completion or explicit cancellation, without a fixed elapsed-time kill.
+    pub max_runtime_s: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -63,6 +79,8 @@ struct Profile {
     allowed_programs: Vec<PathBuf>,
     #[serde(default = "jobs_default")]
     max_active_jobs: usize,
+    #[serde(default = "sync_budget_default")]
+    sync_call_budget_s: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -104,6 +122,7 @@ fn profile(cfg: &Config) -> Result<Profile, String> {
         || !(1..=4).contains(&p.max_active_jobs)
         || p.allowed_roots.is_empty()
         || p.allowed_programs.is_empty()
+        || !(1..=600).contains(&p.sync_call_budget_s)
     {
         return Err("execution.json needs version=1, enabled=true, nonempty exact program/root lists and max_active_jobs=1..4".into());
     }
@@ -115,6 +134,41 @@ fn profile(cfg: &Config) -> Result<Profile, String> {
         return Err("execution profile program/root paths must be absolute".into());
     }
     Ok(p)
+}
+
+/// Enrolled MCP clients must submit explicitly long work as a durable job before
+/// launch. This protects a known connection budget; it cannot predict all stalls.
+pub(crate) fn preflight_sync(
+    cfg: &Config,
+    request: &crate::clirun::CliParams,
+) -> Result<(), String> {
+    if request.task.is_some() || request.dry_run || !cfg.home.join("execution.json").exists() {
+        return Ok(());
+    }
+    let requested = if let Some(batch) = &request.batch {
+        let batch: BatchParams =
+            serde_json::from_value(batch.clone()).map_err(|e| format!("invalid batch: {e}"))?;
+        if batch.schema || batch.dry_run {
+            return Ok(());
+        }
+        batch.timeout_s
+    } else {
+        request
+            .timeout_s
+            .unwrap_or(crate::clirun::DEFAULT_TIMEOUT_S)
+    };
+    // Disabled enrollment preserves the existing blocking contract.
+    let raw: Value = store::read(&cfg.home.join("execution.json"))?;
+    if raw["enabled"] != true {
+        return Ok(());
+    }
+    let enrolled = profile(cfg)?;
+    if requested > enrolled.sync_call_budget_s {
+        return Err(json!({"code":"durable_job_required","execution_started":false,
+            "requested_timeout_s":requested,"sync_call_budget_s":enrolled.sync_call_budget_s,
+            "next_tool":"job_run","guidance":"No command started. Discover request={action:'schema'}, submit the authorized command once with a stable job_id, supervision:{} and batch.timeout_s:0, then use wait/status on that ID. A connection timeout does not establish a command outcome; never replay unknown work."}).to_string());
+    }
+    Ok(())
 }
 
 fn prepare(cfg: &Config, plan: &mut Plan) -> Result<Profile, String> {
@@ -179,12 +233,27 @@ fn prepare(cfg: &Config, plan: &mut Plan) -> Result<Profile, String> {
         c.program = program.display().to_string();
         c.cwd = Some(cwd.display().to_string());
     }
-    crate::clibatch::validate(&plan.batch)?;
+    if let Some(policy) = &plan.supervision {
+        if policy
+            .max_runtime_s
+            .is_some_and(|s| !(1..=604_800).contains(&s))
+        {
+            return Err("supervision.max_runtime_s must be 1..604800 or omitted".into());
+        }
+        crate::clibatch::validate_supervised(&plan.batch)?;
+    } else {
+        crate::clibatch::validate(&plan.batch)?;
+    }
     Ok(p)
 }
 
+/// Resolve and validate without publishing admission or starting work.
+pub(crate) fn canonicalize(cfg: &Config, plan: &mut Plan) -> Result<(), String> {
+    prepare(cfg, plan).map(|_| ())
+}
+
 pub fn schema() -> Value {
-    json!({"tool":"job_run","input_schema":schemars::schema_for!(Request),"contract":"Opt-in explicit command plans only. Exact program/cwd enrollment is not a sandbox. Host authorization, ownership and updates must cover every child before submit. Persistent job IDs deduplicate identical requests. No automatic retries, models, arbitrary MCP calls or mutation replay. Noninteractive jobs; cancellation may leave side effects. Wait returns deltas and permanent evidence."})
+    json!({"tool":"job_run","input_schema":schemars::schema_for!(Request),"contract":"Opt-in explicit command plans only. Exact program/cwd enrollment is not a sandbox. Host authorization, ownership and updates must cover every child before submit. Long commands: supervision:{} with batch.timeout_s:0; optional max_runtime_s is an execution ceiling, not a client wait. Reconnect by the same persistent job ID; check heartbeat/progress/ETA. Null ETA is unknown, quiet output is not stalled. No retries, models or mutation replay. Noninteractive jobs; cancellation may leave side effects. Wait returns deltas and permanent evidence."})
 }
 
 pub async fn run(cfg: &Config, request: Request) -> Result<Value, String> {

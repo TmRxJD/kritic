@@ -18,7 +18,10 @@ pub fn measure(format: CaptureFormat, bytes: &[u8]) -> Result<Usage, String> {
     let mut seen = BTreeSet::new();
     let mut contexts = Vec::new();
     let mut outputs = Vec::new();
-    if format == CaptureFormat::HermesExport {
+    if matches!(
+        format,
+        CaptureFormat::HermesExport | CaptureFormat::CodexHookPrompt
+    ) {
         return Ok(result);
     }
     if matches!(

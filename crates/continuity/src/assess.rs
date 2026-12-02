@@ -152,10 +152,12 @@ pub fn inspect(base: &Path, case: &SessionCase) -> Result<Assessment, String> {
         {
             findings.push(format!("Fact {} has no exact cited observation", fact.id));
         }
-        if matches!(fact.kind, FactKind::Requirement | FactKind::Correction)
-            && !events
-                .get(fact.event_id.as_str())
-                .is_some_and(|e| e.role == "user")
+        if matches!(
+            fact.kind,
+            FactKind::Requirement | FactKind::Feedback | FactKind::Correction
+        ) && !events
+            .get(fact.event_id.as_str())
+            .is_some_and(|e| e.role == "user")
         {
             findings.push(format!(
                 "Fact {} invents a user instruction from another role",

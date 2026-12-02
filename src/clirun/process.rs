@@ -12,7 +12,10 @@ pub(super) struct OwnedProcess {
 
 impl OwnedProcess {
     #[cfg(unix)]
-    pub(super) fn attach(child: &Child) -> io::Result<Self> {
+    pub(super) fn attach(
+        child: &Child,
+        _deadline: Option<tokio::time::Instant>,
+    ) -> io::Result<Self> {
         let pid = child
             .id()
             .and_then(|p| i32::try_from(p).ok())
@@ -21,7 +24,10 @@ impl OwnedProcess {
     }
 
     #[cfg(windows)]
-    pub(super) fn attach(child: &Child) -> io::Result<Self> {
+    pub(super) fn attach(
+        child: &Child,
+        deadline: Option<tokio::time::Instant>,
+    ) -> io::Result<Self> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::{
@@ -57,6 +63,14 @@ impl OwnedProcess {
             AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(process.as_raw_handle()))
                 .map_err(io::Error::other)?;
             let owned = Self { job };
+            if deadline.is_some_and(|limit| tokio::time::Instant::now() >= limit) {
+                // Closing the owned Job Object terminates the suspended root;
+                // user code has not been resumed.
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "execution deadline elapsed before process resume",
+                ));
+            }
             resume_primary(pid)?;
             Ok(owned)
         }
@@ -174,5 +188,51 @@ fn resume_primary(pid: u32) -> io::Result<()> {
                 return Err(io::Error::other("suspended child primary thread not found"));
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod deadline_tests {
+    use super::*;
+    use std::process::Stdio;
+    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+    #[tokio::test]
+    async fn expired_enrollment_does_not_resume_a_suspended_process() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("must-not-resume");
+        let python = crate::clirun::resolve("python").unwrap();
+        let mut command = tokio::process::Command::new(python);
+        command
+            .args([
+                "-c",
+                &format!(
+                    "from pathlib import Path;Path({:?}).write_text('ran')",
+                    marker.display().to_string()
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
+        let mut child = command.spawn().unwrap();
+        let error = match OwnedProcess::attach(&child, Some(tokio::time::Instant::now())) {
+            Err(error) => Some(error),
+            Ok(mut owned) => {
+                owned.stop().unwrap();
+                None
+            }
+        };
+        let reaped = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+        if reaped.is_err() {
+            child.kill().await.unwrap();
+        }
+        assert!(reaped.is_ok(), "expired suspended root must be reaped");
+        assert_eq!(error.map(|e| e.kind()), Some(io::ErrorKind::TimedOut));
+        assert!(
+            !marker.exists(),
+            "expired enrollment must not execute user code"
+        );
     }
 }

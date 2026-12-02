@@ -99,6 +99,13 @@ pub struct CliResult {
     pub evidence_dir: Option<String>,
     /// False if capture failed or exceeded the per-stream 16 MiB evidence limit.
     pub capture_complete: bool,
+    /// True only after the operating system returned a process handle.
+    pub process_started: bool,
+    /// A process may have had effects but required post-spawn evidence was lost.
+    pub outcome_unknown: bool,
+    /// Exact durable admission receipt returned by the optional pre-spawn callback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_gate: Option<crate::pipeline::context::Pin>,
 }
 
 impl CliResult {
@@ -122,6 +129,9 @@ impl CliResult {
             approval: None,
             evidence_dir: None,
             capture_complete: true,
+            process_started: false,
+            outcome_unknown: false,
+            launch_gate: None,
         }
     }
 }
@@ -286,7 +296,65 @@ pub async fn run_controlled(
     evidence_dir: Option<&Path>,
     cancel_file: Option<&Path>,
 ) -> CliResult {
+    run_with_budget(p, evidence_dir, cancel_file, ExecutionBudget::Bounded).await
+}
+
+/// Only admitted durable jobs may outlive ordinary command deadlines. Explicit
+/// child limits still apply; observation never renews an execution deadline.
+#[derive(Clone, Copy)]
+pub(crate) enum ExecutionBudget {
+    Bounded,
+    Supervised(Option<tokio::time::Instant>),
+}
+
+/// Resolved top-level process identity, handed to the callback immediately before spawn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LaunchCommand {
+    pub id: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub evidence_dir: PathBuf,
+}
+/// A required callback for enrolled execution. Ordinary cli_run remains unenrolled.
+pub(crate) trait LaunchGate: Send + Sync {
+    fn check(
+        &self,
+        child: LaunchCommand,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<crate::pipeline::context::Pin, String>>
+                + Send
+                + '_,
+        >,
+    >;
+}
+
+pub(crate) async fn run_with_budget(
+    p: CliParams,
+    evidence_dir: Option<&Path>,
+    cancel_file: Option<&Path>,
+    budget: ExecutionBudget,
+) -> CliResult {
+    run_guarded(p, evidence_dir, cancel_file, budget, None).await
+}
+
+pub(crate) async fn run_guarded(
+    p: CliParams,
+    evidence_dir: Option<&Path>,
+    cancel_file: Option<&Path>,
+    budget: ExecutionBudget,
+    gate: Option<(&dyn LaunchGate, &str)>,
+) -> CliResult {
     let t0 = Instant::now();
+    if matches!(budget, ExecutionBudget::Supervised(_))
+        && (evidence_dir.is_none() || cancel_file.is_none())
+    {
+        return CliResult::failed(
+            "supervised execution requires durable job evidence and cancellation",
+        );
+    }
     if let Err(e) = validate(&p) {
         return CliResult::failed(e);
     }
@@ -294,7 +362,19 @@ pub async fn run_controlled(
         .max_output_chars
         .unwrap_or(DEFAULT_MAX_CHARS)
         .clamp(200, 400_000);
-    let timeout = Duration::from_secs(p.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S).min(MAX_TIMEOUT_S));
+    let entered = tokio::time::Instant::now();
+    let child_limit = p
+        .timeout_s
+        .map(|s| entered + Duration::from_secs(s.min(MAX_TIMEOUT_S)));
+    let deadline = match budget {
+        ExecutionBudget::Bounded => {
+            Some(child_limit.unwrap_or(entered + Duration::from_secs(DEFAULT_TIMEOUT_S)))
+        }
+        ExecutionBudget::Supervised(outer_deadline) => match (outer_deadline, child_limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        },
+    };
     let cwd = p.cwd.clone().map(PathBuf::from);
     let capture_paths = if let Some(dir) = evidence_dir {
         if let Err(error) = std::fs::create_dir_all(dir) {
@@ -398,6 +478,43 @@ pub async fn run_controlled(
         res.error = Some("cancelled before process start; command not executed".into());
         return res;
     }
+    if deadline.is_some_and(|limit| tokio::time::Instant::now() >= limit) {
+        res.timed_out = true;
+        res.error =
+            Some("execution deadline elapsed before process start; command not executed".into());
+        res.duration_ms = t0.elapsed().as_millis() as u64;
+        return res;
+    }
+    if let Some((gate, id)) = gate {
+        let child = match (cwd.as_ref(), evidence_dir) {
+            (Some(cwd), Some(dir)) => LaunchCommand {
+                id: id.into(),
+                program: resolved.clone(),
+                args: argv,
+                cwd: cwd.clone(),
+                evidence_dir: dir.to_path_buf(),
+            },
+            _ => return CliResult::failed("required launch callback lacks exact cwd/evidence"),
+        };
+        match gate.check(child).await {
+            Ok(pin) => res.launch_gate = Some(pin),
+            Err(error) => {
+                res.error = Some(format!(
+                    "command_gate_denied: {error}; command not executed"
+                ));
+                return res;
+            }
+        }
+        // Gate adapters can take time. A cancellation/deadline arriving during
+        // admission must still prevent the actual process from starting.
+        if cancel_file.is_some_and(Path::exists)
+            || deadline.is_some_and(|limit| tokio::time::Instant::now() >= limit)
+        {
+            res.error =
+                Some("cancelled or deadline elapsed during gate; command not executed".into());
+            return res;
+        }
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -406,19 +523,30 @@ pub async fn run_controlled(
             return res;
         }
     };
+    res.process_started = true;
     let mut owned = match cancel_file
-        .map(|_| process::OwnedProcess::attach(&child))
+        .map(|_| process::OwnedProcess::attach(&child, deadline))
         .transpose()
     {
         Ok(owned) => owned,
         Err(error) => {
             let _ = child.kill().await;
+            res.timed_out = error.kind() == std::io::ErrorKind::TimedOut;
             res.error = Some(format!(
                 "owned process admission failed before execution: {error}"
             ));
             return res;
         }
     };
+    if let Some(dir) = evidence_dir {
+        let record = serde_json::json!({"pid":child.id(),"program":resolved,"args":res.argv,"cwd":res.cwd,"launch_gate":res.launch_gate});
+        if let Err(error) = persist_start(&mut child, owned.as_mut(), dir, &record).await {
+            res.outcome_unknown = true;
+            res.capture_complete = false;
+            res.error = Some(error);
+            return res;
+        }
+    }
     if let (Some(text), Some(mut si)) = (p.stdin.clone(), child.stdin.take()) {
         tokio::spawn(async move {
             let _ = si.write_all(text.as_bytes()).await;
@@ -442,8 +570,16 @@ pub async fn run_controlled(
                 None => child.wait().await.map(Some),
             }
         };
+        let wait = async {
+            match deadline {
+                Some(limit) => tokio::time::timeout_at(limit, root_wait)
+                    .await
+                    .map_err(|_| ()),
+                None => Ok(root_wait.await),
+            }
+        };
         tokio::select! {
-            result = tokio::time::timeout(timeout, root_wait) => Some(result),
+            result = wait => Some(result),
             () = cancellation(cancel_file) => None,
         }
     };
@@ -465,10 +601,7 @@ pub async fn run_controlled(
             } else {
                 kill_tree(&mut child).await;
             }
-            res.error = Some(format!(
-                "timed out after {}s; process cleanup attempted; inspect external effects before any replay",
-                timeout.as_secs()
-            ));
+            res.error = Some("timed out at execution deadline; process cleanup attempted; inspect external effects before any replay".into());
         }
     }
     let capture = async {
@@ -517,6 +650,30 @@ pub async fn run_controlled(
     res.ok = res.error.is_none();
     res.duration_ms = t0.elapsed().as_millis() as u64;
     res
+}
+
+/// Containment is attached before this fallible write. On evidence failure the
+/// entire owned tree is stopped while its identity is still reserved, then reaped.
+async fn persist_start(
+    child: &mut tokio::process::Child,
+    owned: Option<&mut process::OwnedProcess>,
+    dir: &Path,
+    record: &serde_json::Value,
+) -> Result<(), String> {
+    if let Err(error) = crate::jobs::store::atomic_json(&dir.join("process-started.json"), record) {
+        let cleanup = match owned {
+            Some(owned) => owned.stop().err().map(|e| e.to_string()),
+            None => {
+                kill_tree(child).await;
+                None
+            }
+        };
+        let reap = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        return Err(format!(
+            "spawn receipt failed after process creation: {error}; owned cleanup={cleanup:?}, reap={reap:?}; effects may have occurred; never replay"
+        ));
+    }
+    Ok(())
 }
 
 async fn cancellation(path: Option<&Path>) {
@@ -632,6 +789,60 @@ async fn kill_tree(child: &mut tokio::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn spawn_receipt_write_failure_stops_already_running_owned_descendants() {
+        let root = tempfile::tempdir().unwrap();
+        let ready = root.path().join("descendant-ready");
+        let survived = root.path().join("descendant-survived");
+        let program = resolve(if cfg!(windows) { "python" } else { "python3" }).unwrap();
+        let descendant = format!(
+            "import time;from pathlib import Path;Path({:?}).write_text('ready');time.sleep(1);Path({:?}).write_text('survived')",
+            ready.display().to_string(),
+            survived.display().to_string()
+        );
+        let code = format!(
+            "import subprocess,sys,time;subprocess.Popen([sys.executable,'-c',{:?}],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));time.sleep(10)",
+            descendant
+        );
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(["-c", &code])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000 | 0x0000_0004);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.as_std_mut().process_group(0);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut owned = process::OwnedProcess::attach(&child, None).unwrap();
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            ready.exists(),
+            "prove descendant running before injected receipt failure"
+        );
+        std::fs::create_dir(root.path().join("process-started.json")).unwrap();
+        let record = serde_json::json!({"pid":child.id()});
+        let error = persist_start(&mut child, Some(&mut owned), root.path(), &record)
+            .await
+            .unwrap_err();
+        assert!(error.contains("spawn receipt failed after process creation"));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(
+            !survived.exists(),
+            "owned descendant escaped receipt-failure cleanup"
+        );
+    }
 
     fn prog(p: &str, a: &[&str]) -> CliParams {
         CliParams {
