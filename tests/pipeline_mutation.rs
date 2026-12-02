@@ -554,20 +554,34 @@ fn denied_refresh_retains_pending_capture_and_recovers_without_replaying_edit() 
     let corpus = f.repo.join(".kritic/corpus-after.json");
     let original = std::fs::read(&corpus).unwrap();
     std::fs::write(&corpus, b"{}").unwrap();
-    f.submit();
-    let v = f.advance().1;
+    let submitted = f.submit();
+    assert_eq!(submitted["ok"], true, "{submitted}");
+    let capture = f.state_dir().join("memory-capture.json");
+    let mut last = submitted;
+    for _ in 0..4 {
+        last = f.advance().1;
+        assert_eq!(last["ok"], true, "{last}");
+        let projection = &last["data"]["projection"];
+        assert_eq!(projection["terminal"], false, "{last}");
+        if capture.is_file() {
+            break;
+        }
+        assert_eq!(projection["stage"], "execute", "{last}");
+    }
+    assert!(
+        capture.is_file(),
+        "pending capture was not retained: {last}"
+    );
     assert_ne!(
-        v["data"]["projection"]["goal_verified"], true,
+        last["data"]["projection"]["goal_verified"], true,
         "{}",
-        v["data"]["projection"]
+        last["data"]["projection"]
     );
     assert_eq!(
         std::fs::read_to_string(f.repo.join("edit-count")).unwrap(),
         "1"
     );
-    let pending: Value =
-        serde_json::from_slice(&std::fs::read(f.state_dir().join("memory-capture.json")).unwrap())
-            .unwrap();
+    let pending: Value = serde_json::from_slice(&std::fs::read(&capture).unwrap()).unwrap();
     assert_eq!(pending["pending"], true);
     assert_eq!(pending["captured"], false);
     std::fs::write(corpus, original).unwrap();
