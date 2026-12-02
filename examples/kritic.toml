@@ -150,6 +150,8 @@
 # disabled = []                       # KRITIC_DISABLED_TOOLS (comma-separated)
 
 [capabilities]
+# focus = false # KRITIC_CAP_FOCUS enables the advisory focus critic. See docs/focus-critic.md.
+# config = false # KRITIC_CAP_CONFIG enables the deterministic config critic. See docs/config-critic.md.
 # architecture = false # KRITIC_CAP_ARCHITECTURE: opt-in Ungrep memory, activation, continuity and scoped traces; docs/ungrep.md
 # prompts = false # KRITIC_CAP_PROMPTS: advisory prompt intake, separate opt-in
 # sessions = false # KRITIC_CAP_SESSIONS: review only; automatic lifecycle enrollment is separate.

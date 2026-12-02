@@ -106,6 +106,20 @@ fn guide(tool: &str) -> Result<Guide, String> {
             "staleness.md",
             "Use kritic staleness --schema. Derive explicit test roots/pattern, canonical owners, test/input review hashes and fixture consumers from actual repository contracts. CLI check is read-only; sync is dry-run unless --write. Never auto-refresh review hashes or rewrite assertions to match broken code.",
         ),
+        "builder_critic" => (
+            Some("repository"),
+            None,
+            false,
+            "builder-critic.md",
+            "Use kritic builder schema. Declare a bounded tracked Rust corpus and a proposed API contract or staged change. Inspect the advisory comparison against its cited sources.",
+        ),
+        "focus_critic" => (
+            Some("focus"),
+            None,
+            false,
+            "focus-critic.md",
+            "Use kritic focus schema. Supply a bounded observation window and pin the original human goal and applicable feedback. Keep any local model analysis advisory.",
+        ),
         "config_critic" => (
             Some("config"),
             Some(".kritic/repository.toml"),
