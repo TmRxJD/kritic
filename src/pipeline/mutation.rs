@@ -9,6 +9,7 @@ use crate::{
     config::Config,
     jobs::{self, store},
     kev::{Decider, Decision, Question},
+    ungrep::SnapshotInputs,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -197,19 +198,16 @@ pub fn prepare(
     if expected == model.source_inventory {
         return Err("mutation_requires_final_source_change".into());
     }
-    let sequence = model.report.repository_mind.sequence + 1;
-    let pairs: Vec<_> = expected.iter().collect();
-    let expected_snapshot = context::digest(
-        format!(
-            "{}:{}:{:?}:{:?}:{sequence}:false:{:?}",
-            model.config_hash,
-            model.catalog_hash,
-            pairs,
-            Some(model.snapshot.as_str()),
-            Option::<String>::None
-        )
-        .as_bytes(),
-    );
+    let expected_snapshot = SnapshotInputs {
+        config_hash: &model.config_hash,
+        catalog_hash: &model.catalog_hash,
+        source_inventory: &expected,
+        previous_snapshot: Some(&model.snapshot),
+        sequence: model.report.repository_mind.sequence + 1,
+        use_kev: false,
+        rebaseline_reason: None,
+    }
+    .id();
     Ok(Binding {
         plan,
         root,

@@ -29,6 +29,39 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+/// Inputs to the snapshot ID shared by publication and mutation planning.
+pub(crate) struct SnapshotInputs<'a> {
+    pub config_hash: &'a str,
+    pub catalog_hash: &'a str,
+    pub source_inventory: &'a BTreeMap<String, String>,
+    pub previous_snapshot: Option<&'a str>,
+    pub sequence: u64,
+    pub use_kev: bool,
+    pub rebaseline_reason: Option<&'a str>,
+}
+
+impl SnapshotInputs<'_> {
+    pub(crate) fn id(&self) -> String {
+        // Preserve the on-disk identity format, including inventory key ordering.
+        let sources: Vec<_> = self.source_inventory.iter().collect();
+        hash(
+            format!(
+                "{}:{}:{}:{}:{sources:?}:{:?}:{}:{}:{:?}",
+                store::EXTRACTOR,
+                store::ANALYSIS_REVISION,
+                self.config_hash,
+                self.catalog_hash,
+                self.previous_snapshot,
+                self.sequence,
+                self.use_kev,
+                self.rebaseline_reason
+            )
+            .as_bytes(),
+        )
+    }
+}
+
 struct Prepared {
     storage: store::Storage,
     manifest: Manifest,
@@ -461,20 +494,20 @@ fn prepare(request: &Request, research: research::Validated) -> Result<Prepared,
             .then(a.id.cmp(&b.id))
     });
     let sequence = previous.map_or(1, |m| m.report.repository_mind.sequence + 1);
-    let snapshot = hash(
-        format!(
-            "{}:{}:{}:{}:{:?}:{:?}:{sequence}:{}:{:?}",
-            store::EXTRACTOR,
-            store::ANALYSIS_REVISION,
-            config_hash,
-            catalog_hash,
-            sources.iter().map(|(p, (h, _))| (p, h)).collect::<Vec<_>>(),
-            previous.map(|m| m.snapshot.as_str()),
-            request.use_kev,
-            request.rebaseline_reason
-        )
-        .as_bytes(),
-    );
+    let source_inventory = sources
+        .into_iter()
+        .map(|(path, (sha256, _))| (path, sha256))
+        .collect();
+    let snapshot = SnapshotInputs {
+        config_hash: &config_hash,
+        catalog_hash: &catalog_hash,
+        source_inventory: &source_inventory,
+        previous_snapshot: previous.map(|m| m.snapshot.as_str()),
+        sequence,
+        use_kev: request.use_kev,
+        rebaseline_reason: request.rebaseline_reason.as_deref(),
+    }
+    .id();
     let (repository_mind, new_contradictions) = mind::build(
         mind::Revision {
             root: &root.to_string_lossy(),
@@ -511,10 +544,6 @@ fn prepare(request: &Request, research: research::Validated) -> Result<Prepared,
         new_contradictions,boundary_violations:drift.iter().filter(|f|matches!(f.kind.as_str(),"layer_boundary_violation"|"cross_layer_dependency"|"cross_boundary_write"|"unexpected_dependency")).cloned().collect(),repository_mind,
         top_contradictions:drift.iter().take(10).cloned().collect(),architectural_drift:drift,coverage,classification_gaps:Vec::new(),model_dir:storage.directory.to_string_lossy().into(),
         full_result:storage.directory.join("snapshots").join(&snapshot).join("architecture_report.json").to_string_lossy().into(),confidence_basis:"Resource evidence strength = distinct supporting functions / (distinct functions writing that specific resource + 1). Style strength = local pattern frequency. Neither is a calibrated probability. Contradictions use accepted baseline strength; unrelated resources do not enter the denominator.".into(),omitted:BTreeMap::new()};
-    let source_inventory = sources
-        .iter()
-        .map(|(p, (h, _))| (p.clone(), h.clone()))
-        .collect();
     let model = Model {
         analysis_revision: store::ANALYSIS_REVISION,
         version: 1,
