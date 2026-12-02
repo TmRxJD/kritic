@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0-test.15 - test release candidate
 
 - Add opt-in focus review with exact human goals, evidence-bound notices, and
   separate acknowledgement records for the Codex native observer.
@@ -22,8 +22,10 @@
 - Add configurable feature telemetry with compact, redacted records and separate
   lifetime and retained-context accounting.
 
-Runtime enforcement depends on installation, trusted host hooks and local
-policy. Standalone validation covers the candidate and its test fixtures.
+Runtime enforcement depends on compatible pinned companions, installed trusted
+host hooks and explicit local policy. Evidence and telemetry cover their declared
+scope. Native host and Tower project canaries, live CPU prompt inference and
+release packaging require separate verification.
 
 - Prevent Windows detached job workers from inheriting the submit client's
   capture handles. Verify capture EOF while the worker remains behind a barrier.
