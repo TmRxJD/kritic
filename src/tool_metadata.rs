@@ -54,6 +54,12 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
         "staleness_critic" => {
             "Audit declared test inventory, canonical owners, review hashes and JSON fixtures. Read-only; changed inputs require review, never automatic test blessing. No execution or semantic approval."
         }
+        "builder_critic" => {
+            "Compare proposed APIs or staged Rust functions against a declared source corpus. Advisory and model-free by default. See docs/builder-critic.md."
+        }
+        "focus_critic" => {
+            "Compare bounded work observations with the original human goal and applicable feedback. Evidence-linked advice with optional local model analysis. See docs/focus-critic.md."
+        }
         "config_critic" => {
             "Review opt-in canonical configuration, bypass candidates and typed consumption from two pinned producer artifacts. No commands or models run. See docs/config-critic.md."
         }
