@@ -105,7 +105,7 @@ def test_recall_malformed_is_explicit_error(monkeypatch, wire):
     assert e.last_error and e.compression_count == e.archived_total == 0  # noqa: S101; test assertion, not runtime authorization  # nosec B101
 
 
-def test_actual_native_archive_namespace(tmp_path, monkeypatch):
+def test_actual_native_archive_namespace(tmp_path, monkeypatch, bind_kritic_home):
     import json
     m = load()
     configured_exe = os.environ.get('KRITIC_EXE')
@@ -114,7 +114,7 @@ def test_actual_native_archive_namespace(tmp_path, monkeypatch):
     assert exe.is_absolute(), 'KRITIC_EXE must be an absolute path'  # noqa: S101; test assertion, not runtime authorization  # nosec B101
     assert exe.is_file(), 'Required isolated native binary unavailable'  # noqa: S101; test assertion, not runtime authorization  # nosec B101
     monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes'))
-    monkeypatch.setenv('KRITIC_HOME', str(tmp_path / 'kritic'))
+    bind_kritic_home()
     monkeypatch.setenv('KRITIC_EXE', str(exe))
     e = m.KriticContextEngine()
     e.use_kev = False
