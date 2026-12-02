@@ -124,10 +124,12 @@ fn read_evidence(
     configured: &RunPin,
     role: Role,
     snapshot: &str,
-) -> Result<RunEvidence, Finding> {
-    let unknown = |code, detail| Finding {
-        role: Some(role.name()),
-        ..Finding::new(code, detail, EvidenceStatus::Unknown)
+) -> Result<RunEvidence, Box<Finding>> {
+    let unknown = |code, detail| {
+        Box::new(Finding {
+            role: Some(role.name()),
+            ..Finding::new(code, detail, EvidenceStatus::Unknown)
+        })
     };
     if !valid_id(&configured.run_id)
         || !hex(&configured.build_sha256, &[64])
@@ -219,7 +221,7 @@ fn audit_run(
     let observed = match read_evidence(pair, expected, role, &report.source_snapshot_sha256) {
         Ok(observed) => observed,
         Err(finding) => {
-            report.findings.push(finding);
+            report.findings.push(*finding);
             return None;
         }
     };
