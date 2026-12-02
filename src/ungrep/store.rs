@@ -5,8 +5,14 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
-pub const EXTRACTOR: &str = "ungrep-rust-ast-v1";
-pub const ANALYSIS_REVISION: u32 = 6;
+const PREVIOUS_EXTRACTOR: &str = "ungrep-rust-ast-v1";
+const PREVIOUS_ANALYSIS_REVISION: u32 = 6;
+pub const EXTRACTOR: &str = "ungrep-rust-ast-v2";
+pub const ANALYSIS_REVISION: u32 = 7;
+
+pub(super) fn current_analysis(model: &Model) -> bool {
+    model.extractor == EXTRACTOR && model.analysis_revision == ANALYSIS_REVISION
+}
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 pub fn relative(path: &str) -> Result<(), String> {
@@ -181,7 +187,7 @@ pub(crate) fn verified_relationships(
         "No repository mind; run architecture_critic or kritic ungrep with an explicit manifest",
     )?;
     super::research::recheck(model.research.as_ref())?;
-    if model.analysis_revision != ANALYSIS_REVISION {
+    if !current_analysis(model) {
         return Err("Repository mind analysis revision is stale; run architecture_critic to refresh while preserving baseline/history".into());
     }
     let manifest_path = root.join(&model.manifest_path);
@@ -255,9 +261,10 @@ impl Storage {
             }
             let model: Model =
                 serde_json::from_slice(&bytes).map_err(|e| format!("Ungrep stored model: {e}"))?;
+            let legacy = model.extractor == PREVIOUS_EXTRACTOR
+                && model.analysis_revision <= PREVIOUS_ANALYSIS_REVISION;
             if model.version != 1
-                || model.extractor != EXTRACTOR
-                || model.analysis_revision > ANALYSIS_REVISION
+                || !(current_analysis(&model) || legacy)
                 || model.root != root.to_string_lossy()
                 || model.snapshot != id
             {

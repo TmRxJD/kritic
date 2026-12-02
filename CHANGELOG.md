@@ -14,6 +14,9 @@
 - Require pinned, compatible WSNH and Researcher companions for operational
   CLI/MCP. Ungrep analysis requires applied Researcher evidence for the current
   corpus and provides bounded relationship queries and typed memory reconstruction.
+- Fix Ungrep observation IDs for shared-start Rust spans and distinct evidence
+  at one span. Fold identical records and refresh legacy extraction caches while
+  preserving accepted baselines and historical snapshots.
 - Share one critic request clock across preparation, admission and scoring.
   Retain phase timings, partial diagnostic verdicts and cancellation evidence.
 - Add supervised jobs with durable progress, optional monotonic execution

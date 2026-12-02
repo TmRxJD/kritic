@@ -183,6 +183,10 @@ or deleted files retract previous observations; unchanged observations can reuse
 cached analysis. Activation and traces verify the configured source inventory.
 Analysis revisions also invalidate extraction caches while preserving accepted
 baselines, snapshots and contradiction history; stale analysis cannot activate.
+The v2 extractor identifies completed observations by their source and evidence,
+including both ends of a Rust span and the final resolution. Exact duplicate
+records share one observation. Re-run analysis to refresh a v1 model. Prior
+IDs remain in their original snapshots and historical records.
 Continuity profiles and traces retain their own immutable evidence.
 
 Each snapshot also exports `compartments/<id>/compartment.json`, `beliefs.json`,

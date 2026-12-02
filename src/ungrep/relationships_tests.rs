@@ -340,6 +340,69 @@ fn invocation_handle_is_immutable_but_new_invocation_rejects_source_changes() {
     assert!(VerifiedSnapshot::open(&root.to_string_lossy()).is_err());
 }
 #[test]
+fn persisted_evidence_distinguishes_nested_calls_with_a_shared_start() {
+    let (root, _) = fixture();
+    fs::write(
+        root.join("src/a.rs"),
+        "pub fn run() { let call = || {}; call().step().finish(); }",
+    )
+    .unwrap();
+    let analysis = super::super::Request {
+        base_dir: root.to_string_lossy().into(),
+        config_path: None,
+        rebaseline_reason: None,
+        use_kev: false,
+    };
+    let prepared =
+        super::super::prepare(&analysis, super::super::research::tests::validated(&root)).unwrap();
+    let calls: Vec<_> = prepared.model.files["src/a.rs"]
+        .observations
+        .iter()
+        .filter(|o| o.kind == ObservationKind::Call)
+        .cloned()
+        .collect();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls
+            .iter()
+            .all(|o| o.start_column == calls[0].start_column)
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .map(|o| o.end_column)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        3
+    );
+    let direct = calls.iter().min_by_key(|o| o.end_column).unwrap();
+    assert!(direct.target.as_deref().unwrap().contains("closure"));
+    assert!(
+        calls
+            .iter()
+            .filter(|o| o.id != direct.id)
+            .all(|o| o.target.is_none())
+    );
+    prepared.storage.commit(&prepared.model).unwrap();
+    drop(prepared);
+
+    let snapshot = VerifiedSnapshot::open(&root.to_string_lossy()).unwrap();
+    assert!(snapshot.persisted);
+    let mut explain = request(&root);
+    explain.operation = Operation::Explain;
+    for call in calls {
+        explain.seed = Seed::Evidence {
+            id: call.id.clone(),
+        };
+        let records = snapshot.query(&explain).unwrap().records;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].observation.id, call.id);
+        assert_eq!(records[0].observation.end_column, call.end_column);
+        assert_eq!(records[0].observation.resolution, call.resolution);
+    }
+}
+
+#[test]
 fn evidence_explanation_retains_hash_location_and_original_kind() {
     let (root, model) = fixture();
     let index = Index::build(&model, None).unwrap();

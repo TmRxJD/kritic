@@ -551,6 +551,7 @@ pub(crate) fn extract_with_functions(
         &mut collector.observations,
         &mut collector.gaps,
     );
+    finalize_observations(&mut collector.observations);
     let observations_complete = collector.gaps.is_empty()
         && !collector
             .observations
@@ -608,24 +609,18 @@ impl Collector<'_> {
             .chars()
             .take(512)
             .collect::<String>();
-        let id = super::hash(
-            format!(
-                "{}:{}:{}:{}:{kind:?}:{target:?}",
-                self.file, self.sha, start.line, start.column
-            )
-            .as_bytes(),
-        );
         let target_file = target
             .as_ref()
             .and_then(|t| self.catalog.symbols.get(t))
             .cloned();
         self.observations.push(Observation {
-            id,
+            id: String::new(),
             file: self.file.into(),
             file_sha256: self.sha.into(),
             start_line: start.line,
             end_line: end.line,
             start_column: start.column,
+            end_column: Some(end.column),
             owner: self.owner.clone(),
             function: self.function.clone(),
             lexical_scope: None,

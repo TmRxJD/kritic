@@ -281,6 +281,21 @@ fn anonymous_nested_and_conditional_closures_are_explicit_unsupported_regions() 
     )));
 }
 #[test]
+fn final_identity_folds_only_identical_evidence() {
+    let cache = facts("fn run() {}");
+    let mut first = cache.observations[0].clone();
+    let original_id = first.id.clone();
+    let mut different = first.clone();
+    different.resolution.push_str("; additional basis");
+    first.id = "prior id must not affect identity".into();
+    let mut observations = vec![cache.observations[0].clone(), first, different];
+    finalize_observations(&mut observations);
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0].id, original_id);
+    assert_ne!(observations[1].id, original_id);
+}
+
+#[test]
 fn existing_resource_owner_counts_survive_closure_scope_annotation() {
     let cache = facts(
         "struct State{value:i32} fn first(state:&mut State){let f=||{state.value=1;};f();} fn second(state:&mut State){state.value=2;} fn third(state:&mut State){state.value=3;}",

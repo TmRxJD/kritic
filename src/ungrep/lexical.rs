@@ -18,6 +18,12 @@ fn end(span: Span) -> Position {
     let p = span.end();
     (p.line, p.column)
 }
+fn matches_span(observation: &Observation, span: Span) -> bool {
+    let (end_line, end_column) = end(span);
+    (observation.start_line, observation.start_column) == start(span)
+        && observation.end_line == end_line
+        && observation.end_column == Some(end_column)
+}
 fn contains(span: Span, at: Position) -> bool {
     start(span) <= at && at <= end(span)
 }
@@ -291,17 +297,12 @@ fn fact(
     observation.kind = kind;
     observation.start_line = begin.line;
     observation.start_column = begin.column;
-    observation.end_line = span.end().line;
-    observation.target = Some(target.clone());
+    let finish = span.end();
+    observation.end_line = finish.line;
+    observation.end_column = Some(finish.column);
+    observation.target = Some(target);
     observation.target_file = Some(template.file.clone());
     observation.lexical_scope = scope;
-    observation.id = super::super::hash(
-        format!(
-            "lexical:{}:{}:{}:{}:{kind:?}:{target}",
-            template.file, template.file_sha256, begin.line, begin.column
-        )
-        .as_bytes(),
-    );
     observation.syntax = source
         .lines()
         .skip(begin.line.saturating_sub(1))
@@ -381,7 +382,7 @@ fn function(
         if let Some(observation) = observations.iter_mut().find(|observation| {
             observation.function == template.function
                 && observation.kind == ObservationKind::Call
-                && (observation.start_line, observation.start_column) == start(*call_span)
+                && matches_span(observation, *call_span)
         }) {
             observation.target = Some(symbol.clone());
             observation.target_file = Some(template.file.clone());
@@ -408,7 +409,7 @@ fn function(
         if let Some(observation) = observations.iter_mut().find(|observation| {
             observation.function == template.function
                 && observation.kind == ObservationKind::Call
-                && (observation.start_line, observation.start_column) == start(*span)
+                && matches_span(observation, *span)
         }) {
             observation.target = Some(symbol.clone());
             observation.target_file = Some(template.file.clone());

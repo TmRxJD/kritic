@@ -202,14 +202,31 @@ async fn analysis_upgrade_refreshes_sources_without_erasing_accepted_memory() {
     fs::write(dir.path().join("src/inventory_ui.rs"), bad_ui()).unwrap();
     let challenged = run(&dir).await;
     let root = dir.path().canonicalize().unwrap();
-    {
+    let (legacy_path, legacy_bytes) = {
         let storage = store::Storage::open(&root).unwrap();
         let mut legacy = storage.previous.as_ref().unwrap().clone();
-        legacy.analysis_revision = 0;
+        legacy.analysis_revision = 6;
+        legacy.extractor = "ungrep-rust-ast-v1".into();
+        for observation in legacy.files.values_mut().flat_map(|f| &mut f.observations) {
+            observation.end_column = None;
+        }
         legacy.snapshot = hash(b"legacy-analysis-fixture");
         legacy.report.snapshot = legacy.snapshot.clone();
+        let mut encoded = serde_json::to_string(&legacy).unwrap();
+        for observation in legacy.files.values().flat_map(|f| &f.observations) {
+            let old_id = hash(format!("legacy:{}", observation.id).as_bytes());
+            encoded = encoded.replace(&format!("\"{}\"", observation.id), &format!("\"{old_id}\""));
+        }
+        let legacy: Model = serde_json::from_str(&encoded).unwrap();
         storage.commit(&legacy).unwrap();
-    }
+        let path = storage
+            .directory
+            .join("snapshots")
+            .join(legacy.snapshot)
+            .join("model.json");
+        let bytes = fs::read(&path).unwrap();
+        (path, bytes)
+    };
     assert!(
         store::verified_model(root.to_str().unwrap())
             .unwrap_err()
@@ -218,6 +235,8 @@ async fn analysis_upgrade_refreshes_sources_without_erasing_accepted_memory() {
     let refreshed = run(&dir).await;
     assert_eq!(refreshed.baseline_snapshot, baseline.baseline_snapshot);
     assert_eq!(refreshed.coverage.reused_files, 0);
+    assert!(refreshed.new_contradictions.is_empty());
+    assert_eq!(fs::read(legacy_path).unwrap(), legacy_bytes);
     assert!(refreshed.repository_mind.sequence > challenged.repository_mind.sequence);
     for contradiction in challenged.repository_mind.contradiction_history {
         assert!(

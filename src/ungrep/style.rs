@@ -3,7 +3,7 @@ use super::{hash, types::*};
 use std::collections::{BTreeMap, BTreeSet};
 pub fn markdown(file: &str, sha: &str, text: &str) -> CachedFile {
     let lines: Vec<_> = text.lines().collect();
-    let observations =
+    let mut observations: Vec<_> =
         super::continuity::markdown_observations(&lines, 0, lines.len().saturating_sub(1))
             .into_iter()
             .map(|item| {
@@ -13,14 +13,13 @@ pub fn markdown(file: &str, sha: &str, text: &str) -> CachedFile {
                     _ => ObservationKind::CodeFence,
                 };
                 Observation {
-                    id: hash(
-                        format!("{file}:{sha}:{}:{kind:?}:{}", item.line, item.value).as_bytes(),
-                    ),
+                    id: String::new(),
                     file: file.into(),
                     file_sha256: sha.into(),
                     start_line: item.line,
                     end_line: item.line,
                     start_column: 0,
+                    end_column: None,
                     owner: format!("document::{file}"),
                     function: "document".into(),
                     lexical_scope: None,
@@ -40,6 +39,7 @@ pub fn markdown(file: &str, sha: &str, text: &str) -> CachedFile {
                 }
             })
             .collect();
+    finalize_observations(&mut observations);
     CachedFile {
         sha256: sha.into(),
         observations,

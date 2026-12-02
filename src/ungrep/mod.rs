@@ -181,7 +181,7 @@ fn prepare(request: &Request, research: research::Validated) -> Result<Prepared,
     }
     coverage.files = sources.len();
     let same = storage.previous.as_ref().is_some_and(|old| {
-        old.analysis_revision == store::ANALYSIS_REVISION
+        store::current_analysis(old)
             && old.research.as_ref() == Some(&research.binding)
             && old.config_hash == config_hash
             && old.files.len() == sources.len()
@@ -242,7 +242,7 @@ fn prepare(request: &Request, research: research::Validated) -> Result<Prepared,
             .previous
             .as_ref()
             .filter(|old| {
-                old.analysis_revision == store::ANALYSIS_REVISION
+                store::current_analysis(old)
                     && old.config_hash == config_hash
                     && old.catalog_hash == catalog_hash
             })
@@ -260,9 +260,7 @@ fn prepare(request: &Request, research: research::Validated) -> Result<Prepared,
         let cached = storage
             .previous
             .as_ref()
-            .filter(|old| {
-                old.analysis_revision == store::ANALYSIS_REVISION && old.config_hash == config_hash
-            })
+            .filter(|old| store::current_analysis(old) && old.config_hash == config_hash)
             .and_then(|old| old.files.get(path))
             .filter(|f| &f.sha256 == sha);
         let file = if let Some(file) = cached {
@@ -465,7 +463,9 @@ fn prepare(request: &Request, research: research::Validated) -> Result<Prepared,
     let sequence = previous.map_or(1, |m| m.report.repository_mind.sequence + 1);
     let snapshot = hash(
         format!(
-            "{}:{}:{:?}:{:?}:{sequence}:{}:{:?}",
+            "{}:{}:{}:{}:{:?}:{:?}:{sequence}:{}:{:?}",
+            store::EXTRACTOR,
+            store::ANALYSIS_REVISION,
             config_hash,
             catalog_hash,
             sources.iter().map(|(p, (h, _))| (p, h)).collect::<Vec<_>>(),

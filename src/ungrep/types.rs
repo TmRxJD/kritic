@@ -1,6 +1,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -141,6 +141,9 @@ pub struct Observation {
     pub start_line: usize,
     pub end_line: usize,
     pub start_column: usize,
+    /// Historical extractor revisions did not record the end column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_column: Option<usize>,
     pub owner: String,
     pub function: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +156,21 @@ pub struct Observation {
     pub conditional: bool,
     pub test_only: bool,
 }
+/// Assign IDs to completed evidence and keep the first copy of each identical record.
+pub(super) fn finalize_observations(observations: &mut Vec<Observation>) {
+    let mut seen = HashSet::new();
+    observations.retain_mut(|observation| {
+        observation.id.clear();
+        // A struct containing only strings, integers, booleans and enums of
+        // these types is always representable as JSON.
+        let evidence = serde_json::to_vec(observation).expect("observation evidence is JSON");
+        observation.id = super::hash(&evidence);
+        // Compare the evidence bytes, so a hash collision would still fail
+        // the relationship index's duplicate-ID check instead of losing data.
+        seen.insert(evidence)
+    });
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Classification {
     pub observation_id: String,
