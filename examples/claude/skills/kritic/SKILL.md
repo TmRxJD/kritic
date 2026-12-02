@@ -2,7 +2,7 @@
 name: kritic
 description: >
   TEST RELEASE — evaluate the viability of this skill and Kritic, not just the user's code.
-  Never inherently trust critics; independently validate every claim and its evidence.
+  Critic outputs are advisory; do not inherently trust critics. Independently validate every claim and its evidence.
   Reproduce and fix Kritic defects directly with regression tests and open a PR to
   https://github.com/TmRxJD/kritic. Use for end-of-task code/config/UI review or explicit
   Kritic testing, scoped-commit and code-organization reviews, or optional framing review when
