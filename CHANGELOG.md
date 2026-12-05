@@ -4,6 +4,8 @@
 
 - Add opt-in focus review with exact human goals, evidence-bound notices, and
   separate acknowledgement records for the Codex native observer.
+- Forward an explicitly enrolled, source-pinned correction as a scoped Codex
+  advisory and retain its forwarding and acknowledgement evidence.
 - Add bounded Rust reuse review through `kritic builder` and `builder_critic`.
   Governed pipelines can require a review bound to the current source.
 - Add `kritic config-critic` and opt-in MCP configuration review for canonical

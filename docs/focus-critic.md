@@ -101,6 +101,48 @@ nonce promotes the receipt from attempted forwarding to acknowledgement
 observed. Query the lifecycle adapter's `--status` for those receipts.
 [Codex hook output contract](https://developers.openai.com/de-DE/docs/hooks).
 
+### Forward a reviewed correction
+
+For an explicitly enrolled receiver, the optional `focus.correction` forwards
+one exact completed Codex app user message at that scope's matching native
+`PreToolUse`. The enrollment pins the retained human source and binds it to
+the receiving turn. Use the same original source bytes as the reviewed ACS
+correction when one is available.
+
+```json
+{
+  "turn": "<receiving native turn_id>",
+  "source": {
+    "path": "authority/reviewed-correction.json",
+    "sha256": "<64 lowercase hex characters>"
+  }
+}
+```
+
+The workspace-relative source holds the complete `event_msg` →
+`item_completed` → `UserMessage` app record, with one text block of up to
+4096 characters and a 64 KiB total file limit. The hook verifies the file
+hash and forwards the exact text as advisory context. On that turn, the
+correction takes precedence over observer notices. Invalid or stale
+corrections allow the underlying tool to proceed.
+
+The SQLite receipt retains the source pin, target turn, tool ID and delivery
+state across compaction and later turns. The same source occurrence is
+deduplicated within its enrolled scope, even if it is pinned to another
+turn. Forwarding to a new task, session or actor requires a fresh, explicitly
+matched enrollment. A later turn uses its own applicable correction. The
+delivery receipt records forwarding independently of ACS activation and
+progress scoring.
+
+For a native canary, deploy the adapter with `deploy_codex.py` into an
+isolated hook configuration, select lifecycle `mode: observe`, and verify
+the versioned adapter and native `PreToolUse` and `PostToolUse`
+registrations. Review the isolated definitions through Codex's native hook
+trust flow. Bind the observed actor and turn, exercise an eligible tool
+request, and query the adapter with `--status` to verify the attempted
+forwarding and source pin. Observe an exact scoped nonce acknowledgement
+before reporting delivery as acknowledged.
+
 The source fixture exercises the producer, compiled observer and hook output
 consumer. A live registration and trusted host acknowledgement still need
 their own evidence. The observer sees supported events and selected excerpts.
