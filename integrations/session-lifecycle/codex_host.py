@@ -253,7 +253,7 @@ def focus_enrollment(project, identity):
     value = project.get('focus')
     if value is None:
         return None
-    exact(value, ('project', 'thread', 'actor', 'stream', 'notice'), ('validation',))
+    exact(value, ('project', 'thread', 'actor', 'stream', 'notice'), ('validation', 'correction'))
     if identity != (value['thread'], value['actor']):
         return None
     root = Path(project['root']).resolve(strict=True)
@@ -263,7 +263,7 @@ def focus_enrollment(project, identity):
     if stream == notice:
         raise ValueError('Focus stream and notice paths must differ')
     return {'scope': scope, 'root': root, 'stream': stream, 'notice': notice,
-            'validation': value.get('validation', [])}
+            'validation': value.get('validation', []), 'correction': value.get('correction')}
 
 
 def focus_receipt(project, evidence):
@@ -312,6 +312,7 @@ def focus_tables(db):
     db.execute('CREATE TABLE IF NOT EXISTS focus_events (scope TEXT, id TEXT, seq INTEGER, end_bytes INTEGER, PRIMARY KEY(scope,id))')
     db.execute('CREATE INDEX IF NOT EXISTS focus_event_order ON focus_events(scope,seq DESC)')
     db.execute('CREATE TABLE IF NOT EXISTS focus_notices (scope TEXT, key TEXT, nonce_sha TEXT, turn TEXT, tool TEXT, ack TEXT, PRIMARY KEY(scope,key))')
+    db.execute('CREATE TABLE IF NOT EXISTS focus_corrections (scope TEXT, key TEXT, source_path TEXT, source_sha TEXT, PRIMARY KEY(scope,key))')
 
 
 def focus_record(project, focus, occurrence, observation):
@@ -342,6 +343,57 @@ def focus_record(project, focus, occurrence, observation):
         db.execute('INSERT INTO focus_events VALUES (?,?,?,?)', (scope,occurrence,seq+1,end+len(raw)))
 
 
+def read_focus_correction(focus, turn):
+    correction = focus['correction']
+    if correction is None:
+        return None
+    exact(correction, ('turn', 'source'))
+    if nonempty(correction['turn']) != turn:
+        return None
+    source = correction['source']
+    exact(source, ('path', 'sha256'))
+    with focus_path(focus['root'], source['path']).open('rb') as receipt:
+        raw = receipt.read(65_537)
+    if len(raw) > 65_536 or hashlib.sha256(raw).hexdigest() != source['sha256']:
+        raise ValueError('Focus correction source pin mismatch')
+
+    # Accept only a completed native app user message. The opt-in enrollment
+    # approves this occurrence for the destination already matched by the host.
+    event = json.loads(raw)
+    exact(event, ('type', 'payload'), ('timestamp', 'ordinal'))
+    payload = event['payload']
+    exact(payload, ('type', 'thread_id', 'turn_id', 'item'), ('started_at_ms', 'completed_at_ms'))
+    item = payload['item']
+    exact(item, ('type', 'id', 'content'), ('client_id',))
+    if (event['type'], payload['type'], item['type']) != ('event_msg', 'item_completed', 'UserMessage'):
+        raise ValueError('Focus correction requires a completed app user message')
+    occurrence = [nonempty(payload['thread_id']), nonempty(payload['turn_id']), nonempty(item['id'])]
+    content = item['content']
+    if not isinstance(content, list) or len(content) != 1:
+        raise ValueError('Focus correction requires one app text block')
+    exact(content[0], ('type', 'text'), ('text_elements',))
+    text = nonempty(content[0]['text'])
+    if content[0]['type'] != 'text' or any(not char.isprintable() and char not in '\n\r\t' for char in text):
+        raise ValueError('Focus correction requires printable app text')
+    return digest({'app_correction': occurrence}), source, text
+
+
+def claim_focus_delivery(db, scope, key, turn, tool_use):
+    if db.execute('SELECT COUNT(*) FROM focus_notices WHERE scope=?', (scope,)).fetchone()[0] >= 256:
+        return None
+    nonce = uuid.uuid4().hex
+    accepted = db.execute('INSERT OR IGNORE INTO focus_notices VALUES (?,?,?,?,?,NULL)',
+                          (scope, key, hashlib.sha256(nonce.encode()).hexdigest(), turn, tool_use))
+    return nonce if accepted.rowcount == 1 else None
+
+
+def focus_context(advice, key, nonce):
+    acknowledgement = json.dumps({'request': {'ack': {'key': key, 'nonce': nonce}}}, separators=(',', ':'))
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse',
+            'additionalContext': 'Kritic focus advisory. ' + advice
+                 + ' Acknowledge receipt with focus_critic ' + acknowledgement}}
+
+
 def focus_before_tool(project, focus, payload):
     scope = digest(focus['scope'])
     tool_use = nonempty(payload.get('tool_use_id'))
@@ -358,6 +410,19 @@ def focus_before_tool(project, focus, payload):
                     db.execute('UPDATE focus_notices SET ack=? WHERE scope=? AND key=? AND nonce_sha=? AND ack IS NULL',
                                (tool_use, scope, key, hashlib.sha256(nonce.encode()).hexdigest()))
         return None
+    turn = payload.get('turn_id')
+    correction = read_focus_correction(focus, turn)
+    if correction:
+        key, source, text = correction
+        with closing(sqlite3.connect(project['database'], timeout=0.25)) as db, db:
+            focus_tables(db)
+            db.execute('BEGIN IMMEDIATE')
+            nonce = claim_focus_delivery(db, scope, key, turn, tool_use)
+            if nonce:
+                db.execute('INSERT INTO focus_corrections VALUES (?,?,?,?)',
+                           (scope, key, source['path'], source['sha256']))
+        # Do not forward earlier observer advice on a turn with a reviewed correction.
+        return focus_context('Reviewed user correction:\n' + text, key, nonce) if nonce else None
     if not focus['notice'].is_file():
         return None
     notice = read_json(focus['notice'], 8192)
@@ -388,17 +453,8 @@ def focus_before_tool(project, focus, payload):
                 raw = source.readline(16_385)
                 if not raw.endswith(b'\n') or len(raw) > 16_384 or hashlib.sha256(raw).hexdigest() != item['sha256']:
                     return None
-        if db.execute('SELECT COUNT(*) FROM focus_notices WHERE scope=?',(scope,)).fetchone()[0] >= 256:
-            return None
-        nonce = uuid.uuid4().hex
-        accepted = db.execute('INSERT OR IGNORE INTO focus_notices VALUES (?,?,?,?,?,NULL)',
-                              (scope,key,hashlib.sha256(nonce.encode()).hexdigest(),payload.get('turn_id'),tool_use))
-        if accepted.rowcount != 1:
-            return None
-    acknowledgement = json.dumps({'request': {'ack': {'key':key,'nonce':nonce}}}, separators=(',', ':'))
-    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse',
-            'additionalContext': 'Kritic focus advisory. ' + advice
-                 + ' Acknowledge receipt with focus_critic ' + acknowledgement}}
+        nonce = claim_focus_delivery(db, scope, key, turn, tool_use)
+    return focus_context(advice, key, nonce) if nonce else None
 
 
 def focus_delivery_status(project, session):
@@ -411,11 +467,17 @@ def focus_delivery_status(project, session):
         present = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='focus_notices'").fetchone()
         if not present:
             return []
-        return [{'key': key, 'turn_id': turn, 'tool_id': tool, 'ack_tool_id': ack,
+        scoped = digest(scope)
+        receipts = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='focus_corrections'").fetchone():
+            receipts = {key: {'correction_source': {'path': path, 'sha256': sha}}
+                        for key, path, sha in db.execute(
+                            'SELECT key,source_path,source_sha FROM focus_corrections WHERE scope=?', (scoped,))}
+        return [{'key': key, 'turn_id': turn, 'tool_id': tool, 'ack_tool_id': ack, **receipts.get(key, {}),
                  'status': 'acknowledgement_observed' if ack is not None else 'attempted_forwarding'}
                 for key, turn, tool, ack in db.execute(
                     'SELECT key,turn,tool,ack FROM focus_notices WHERE scope=? ORDER BY rowid DESC LIMIT 16',
-                    (digest(scope),))]
+                    (scoped,))]
 
 
 def observe_focus_boundary(payload, project, evidence, identity, focus):

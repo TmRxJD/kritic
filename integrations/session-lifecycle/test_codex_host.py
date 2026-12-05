@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from codex_host import handle
+from codex_host import focus_delivery_status, handle
 from lifecycle import digest
 from deploy_codex import install
 
@@ -61,6 +61,93 @@ class CodexHostTests(unittest.TestCase):
         data = (self.root / receipt['path']).read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), receipt['sha256'])
         return json.loads(data)
+
+    def pin_correction(self, text, *, destination='turn', item='approved-1'):
+        path = self.root / 'correction.json'
+        event = {'type': 'event_msg', 'payload': {
+            'type': 'item_completed', 'thread_id': 'reviewing-thread', 'turn_id': 'reviewed-turn',
+            'item': {'id': item, 'type': 'UserMessage',
+                     'content': [{'type': 'text', 'text': text}]}}}
+        raw = json.dumps(event).encode('utf-8') + b'\n'
+        path.write_bytes(raw)
+        receipt = {'path': path.name, 'sha256': hashlib.sha256(raw).hexdigest()}
+        self.enrollment['projects'][0]['focus']['correction'] = {
+            'turn': destination, 'source': receipt}
+        return receipt
+
+    def test_reviewed_correction_forwards_exact_text_once_and_retains_receipt(self):
+        self.enroll_focus()
+        content = 'Keep the optional probe parked.\nCompare measured earnings first.  '
+        receipt = self.pin_correction(content)
+        tool = dict(tool_name='Read', tool_input={})
+        self.native_hook('UserPromptSubmit', prompt='Original goal')
+        self.native_hook('PostCompact')
+        for index, wrong in enumerate((dict(session_id='other'), dict(turn_id='stale-turn'),
+                                       dict(agent_id='child', agent_type='worker'))):
+            self.assertEqual(self.native_hook('PreToolUse', tool_use_id=f'wrong-{index}',
+                                              **wrong, **tool)[0], {})
+        output, _ = self.native_hook('PreToolUse', tool_use_id='deliver', **tool)
+        self.assertEqual(set(output), {'hookSpecificOutput'})
+        specific = output['hookSpecificOutput']
+        self.assertEqual(set(specific), {'hookEventName', 'additionalContext'})
+        self.assertEqual(specific['hookEventName'], 'PreToolUse')
+        context, acknowledgement = specific['additionalContext'].rsplit(
+            ' Acknowledge receipt with focus_critic ', 1)
+        self.assertTrue(context.endswith(content))
+        project = self.enrollment['projects'][0]
+        self.assertEqual(focus_delivery_status(project, 'thread')[0]['correction_source'], receipt)
+        self.assertEqual(focus_delivery_status(project, 'thread')[0]['status'], 'attempted_forwarding')
+        self.assertEqual(self.native_hook('PreToolUse', tool_use_id='repeat', **tool)[0], {})
+        self.native_hook('PreToolUse', tool_use_id='ack',
+                         tool_name='mcp__kritic__focus_critic', tool_input=json.loads(acknowledgement))
+        self.assertEqual(focus_delivery_status(project, 'thread')[0]['status'], 'acknowledgement_observed')
+        self.native_hook('UserPromptSubmit', turn_id='next-turn', prompt='Continue the comparison')
+        self.assertEqual(self.native_hook('PreToolUse', turn_id='next-turn',
+                                          tool_use_id='later', **tool)[0], {})
+        self.pin_correction(content, destination='next-turn')
+        self.assertEqual(self.native_hook('PreToolUse', turn_id='next-turn',
+                                          tool_use_id='repin-same', **tool)[0], {})
+        renewed = self.pin_correction('Use the measured next comparison window.',
+                                      destination='next-turn', item='approved-2')
+        output, _ = self.native_hook('PreToolUse', turn_id='next-turn', tool_use_id='renewed', **tool)
+        self.assertIn('measured next comparison window', output['hookSpecificOutput']['additionalContext'])
+        self.assertEqual([row['correction_source'] for row in focus_delivery_status(project, 'thread')],
+                         [renewed, receipt])
+
+    def test_invalid_correction_fails_open_without_delivery(self):
+        self.enroll_focus()
+        self.pin_correction('Compare measured windows first.')
+        (self.root / 'correction.json').write_text('changed source')
+        output, result = self.native_hook('PreToolUse', tool_use_id='unchanged-tool',
+                                          tool_name='Read', tool_input={'path': 'valid-input'})
+        self.assertEqual(output, {})
+        self.assertIn('source pin mismatch', result['focus_gap'])
+        self.assertEqual(focus_delivery_status(self.enrollment['projects'][0], 'thread'), [])
+
+    def test_valid_work_is_observed_and_stale_drift_notice_is_not_forwarded(self):
+        scope = self.enroll_focus()
+        project = self.enrollment['projects'][0]
+        basis = b'measured comparison window'
+        (self.root / 'basis.txt').write_bytes(basis)
+        tool = dict(tool_name='Compare', tool_input={'windows': 2})
+        project['focus']['validation'] = [dict(tool=tool['tool_name'],
+            input_sha256=digest(tool['tool_input']), criterion='earnings',
+            basis={'path': 'basis.txt', 'sha256': hashlib.sha256(basis).hexdigest()},
+            excerpt='Compare the measured earnings windows.')]
+        self.assertEqual(self.native_hook('PreToolUse', tool_use_id='valid', **tool)[0], {})
+        self.native_hook('PostToolUse', tool_use_id='valid', tool_response={'advanced': True}, **tool)
+        outcome = self.focus_rows()[0]['observed']
+        self.assertEqual(outcome['kind'], 'validation')
+        self.assertEqual(outcome['result_sha256'], digest({'advanced': True}))
+        raw = (self.root / 'focus.jsonl').read_bytes()
+        notice = dict(version=1, active=True, scope=scope, key='c' * 64, observed_bytes=len(raw),
+                      source_rows=[dict(id='tool:valid', offset=0, sha256=hashlib.sha256(raw).hexdigest())],
+                      signal='applicable_feedback')
+        (self.root / 'notice.json').write_text(json.dumps(notice))
+        self.native_hook('UserPromptSubmit', turn_id='next-turn', prompt='New evidence and scope')
+        self.assertEqual(self.native_hook('PreToolUse', turn_id='next-turn',
+                                          tool_use_id='stale', **tool)[0], {})
+        self.assertEqual(focus_delivery_status(project, 'thread'), [])
 
     def test_native_root_prompt_tools_boundary_and_ack_are_explicitly_scoped(self):
         scope = self.enroll_focus()
@@ -282,6 +369,29 @@ class CodexHostTests(unittest.TestCase):
         blocked = subprocess.run(command, input=json.dumps(prompt), text=True, capture_output=True,  # nosec B603
                                  timeout=10, check=True, **options)
         self.assertEqual(json.loads(blocked.stdout)['decision'], 'block')
+
+    def test_registered_correction_command_delivers_and_fails_open(self):
+        self.enroll_focus()
+        self.pin_correction('A reviewed, native correction.')
+        self.enrollment_path.write_text(json.dumps(self.enrollment))
+        installed = install(self.root / 'runtime', self.root / 'hooks.json',
+                            self.enrollment_path, sys.executable)
+        self.assertIn('PreToolUse', installed['events'])
+        self.assertIn('PostToolUse', installed['events'])
+        script = Path(installed['runtime']) / 'codex_host.py'
+        command = [sys.executable, '-I', str(script), '--enrollment', str(self.enrollment_path)]
+        options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+        tool = dict(hook_event_name='PreToolUse', session_id='thread', cwd=str(self.root),
+                    turn_id='turn', tool_name='Read', tool_use_id='correction', tool_input={})
+        delivered = subprocess.run(command, input=json.dumps(tool), text=True, capture_output=True,  # nosec B603
+                                   timeout=10, check=True, **options)
+        self.assertIn('A reviewed, native correction.',
+                      json.loads(delivered.stdout)['hookSpecificOutput']['additionalContext'])
+        (self.root / 'correction.json').write_text('changed source')
+        tool['tool_use_id'] = 'bad-correction'
+        fail_open = subprocess.run(command, input=json.dumps(tool), text=True, capture_output=True,  # nosec B603
+                                   timeout=10, check=True, **options)
+        self.assertEqual(json.loads(fail_open.stdout), {})
 
 
 if __name__ == '__main__':
