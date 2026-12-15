@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Rework the README around verifying a real change. Preserve setup flags, evidence limits, and platform details, and document six optional companions for source verification, scoping, structural evidence, debugging, checkpoint decisions, and handoffs.
+
 ## 0.5.0-test.14 — test release (2026-11-19)
 
 - Add explicit prompt cloud output-format selection for supporting OpenAI-compatible/OpenAI endpoints. A live compatible-API generation returned non-JSON; schema mode requests the canonical candidate contract while retaining strict decoding and original-prompt authority. Generic prompt-only compatibility remains the default.
