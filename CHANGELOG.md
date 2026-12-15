@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document separate skill and runtime setup, verification, and updates for Codex, Claude Code, and Hermes.
+
 - Updated the README title to showcase the skill's tagline.
 
 - Rework the README around verifying a real change. Preserve setup flags, evidence limits, and platform details, and document six optional companions for source verification, scoping, structural evidence, debugging, checkpoint decisions, and handoffs.

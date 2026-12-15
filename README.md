@@ -1,34 +1,12 @@
 # Kritic — Kev Meets Critic
 
-An agent changes a rule, runs the tests, and reports that everything passed.
+A passing test only proves the assertions ran against the inputs they received. Kritic helps teams record what a change must demonstrate, verify its evidence, and choose which rules to enforce in hooks or CI.
 
-But what if the tests still use yesterday’s fixture?
-
-A clean run tells you the assertions passed with the inputs they were given.
-
-You still need evidence that the fixture matches today’s authoritative source.
-
-**Kritic gives software teams a way to record that kind of expectation and check it again.**
-
-Define what the change must demonstrate.
-
-Collect evidence and choose which rules to enforce in a hook or CI.
-
-Kritic covers contracts, code, tests, UI/UX, debugging, dependencies, and resources.
-
-Kritic is experimental and lives in your repository.
-
-It includes a skill, a Rust MCP server, standalone CLI checks, and project configuration.
-
-Use it with Codex, local Work, Cursor, Claude Code, Hermes, or a compatible client.
-
-Start with deterministic checks and the agent you already use.
-
-A dedicated GPU, local model, and extra LLM account are optional.
+Kritic includes a skill, a Rust MCP server, standalone CLI checks, and project configuration. Start with deterministic checks and the agent you already use. A dedicated GPU, local model, and extra LLM account are optional.
 
 [Get started](#quickstart-install-the-minimum-then-choose-extras) ·
 [Choose capabilities](#choose-your-capabilities) · [Hardware](#what-your-hardware-can-run) ·
-[Client setup](docs/clients.md) · [Test release](https://github.com/TmRxJD/kritic/releases/tag/v0.5.0-test.14)
+[Agent skill install](#install-the-skill-for-your-agent) · [Client setup](docs/clients.md) · [Test release](https://github.com/TmRxJD/kritic/releases/tag/v0.5.0-test.14)
 
 > Verify findings independently during this test release.
 >
@@ -162,7 +140,7 @@ Build from source for the full MCP server on Mac.
 
    The minimum setup runs without Rust, Python, Node, Ollama, a model, or a separate API key.
 
-3. Connect **both the MCP server and the skill** using the [client setup instructions](docs/clients.md).
+3. [Install the skill](#install-the-skill-for-your-agent) and [connect the MCP executable](#connect-the-mcp-executable).
 
    Reconnect MCP after changing its executable or global configuration.
 
@@ -190,6 +168,51 @@ If a check cannot collect evidence, run `doctor --base-dir <repo> --json` or pro
 Write any missing contracts from the repository’s actual rules.
 
 [Agent setup and recovery](docs/agent-setup.md)
+
+### Install the skill for your agent
+
+Copy the whole [`examples/claude/skills/kritic`](examples/claude/skills/kritic) folder from the extracted package or matching source revision. Keep `references/setup.md` with `SKILL.md`. The folder works on all three hosts.
+
+| Host | Copy the folder into | Check in a new local session |
+| --- | --- | --- |
+| Codex | `~/.agents/skills/` | Invoke `$kritic`. [Skill discovery](https://learn.chatgpt.com/docs/build-skills) |
+| Claude Code | `~/.claude/skills/` | Invoke `/kritic`. [Skill discovery](https://code.claude.com/docs/en/skills) |
+| Hermes | `skills/` under the active profile directory | Open `/skills`, then invoke `/kritic`. [Skill discovery](https://hermesagent.com/docs/user-guide/features/skills) |
+
+On native Windows, `~` means your user profile (PowerShell `$env:USERPROFILE`). For Hermes use the active profile's own directory. The default is `$env:LOCALAPPDATA\hermes` on native Windows and `~/.hermes` on Linux, macOS and WSL. Use the effective `HERMES_HOME` if set. Install one copy per host or profile.
+
+### Connect the MCP executable
+
+Complete the runtime setup above, then connect the MCP executable so the host can run checks.
+
+| Host | Setup |
+| --- | --- |
+| Codex | Merge the [stdio example](examples/codex/config.toml) into `~/.codex/config.toml` or a trusted project's `.codex/config.toml`. Use absolute paths for the executable and `KRITIC_HOME`. See [Codex MCP setup](docs/clients.md#codex-desktop-cli-ide-and-local-work). |
+| Claude Code | Run `kritic register --claude` to register the MCP server and install its bundled skill. The command writes the Kritic skill and `ux-critic` agent. To preserve existing customizations, copy the skill manually and use the MCP-only command below. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp) |
+| Hermes | For MCP only, merge the stdio entry below into the active profile's `config.yaml` under `mcp_servers`. `kritic register --hermes` also installs and enables Kritic's Hermes plugin. Using it as the context engine requires a separate opt-in. [Registration details](docs/hermes.md#what-registration-changes) |
+
+For Claude Code MCP-only setup, run
+
+```sh
+claude mcp add --scope user --env KRITIC_HOME="/absolute/path/to/kritic-home" --transport stdio kritic -- "/absolute/path/to/bin/kritic" serve
+```
+
+For Hermes MCP-only setup, merge
+
+```yaml
+mcp_servers:
+  kritic:
+    command: "/absolute/path/to/bin/kritic"
+    args: ["serve"]
+    env:
+      KRITIC_HOME: "/absolute/path/to/kritic-home"
+```
+
+Use the actual executable path (`kritic.exe` on Windows) and the directory containing your `kritic.toml`. Forward slashes work in the YAML paths on Windows. Preserve other MCP entries. If `kritic` is outside PATH, use its full path when running registration.
+
+In a new local session, invoke the skill and ask it to run `status(start=false, base_dir=<actual repository>)`. Confirm the server and intended capability are available, then validate a real change with `artifact_validate(use_model=false)` and your project's check.
+
+To update, stage the next release or source build, keep your existing `kritic.toml`, and refresh the skill folder from the matching build. Preserve local skill edits before copying. Update the host's executable path if it moved, reconnect MCP, and repeat the status check.
 
 ## Filter noisy command output
 
