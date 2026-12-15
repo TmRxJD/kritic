@@ -4,25 +4,43 @@ An agent changes a rule, runs the tests, and reports that everything passed.
 
 But what if the tests still use yesterday’s fixture?
 
-A clean run tells you those assertions passed against the inputs they were given. Checking that the fixture matches today’s authoritative source takes its own evidence.
+A clean run tells you the assertions passed with the inputs they were given.
+
+You still need evidence that the fixture matches today’s authoritative source.
 
 **Kritic gives software teams a way to record that kind of expectation and check it again.**
 
-Define what a change must demonstrate, collect evidence, and decide which rules should run in a hook or CI. Kritic covers contracts, code, tests, UI/UX, debugging, dependencies, and resources.
+Define what the change must demonstrate.
 
-Kritic is experimental and repository-owned. It supplies a skill, Rust MCP server, standalone CLI checks, and project configuration for Codex, local Work, Cursor, Claude Code, Hermes, and compatible clients.
+Collect evidence and choose which rules to enforce in a hook or CI.
 
-Start with deterministic checks and the agent you already use. A dedicated GPU, local model, and extra LLM account are all optional.
+Kritic covers contracts, code, tests, UI/UX, debugging, dependencies, and resources.
+
+Kritic is experimental and lives in your repository.
+
+It includes a skill, a Rust MCP server, standalone CLI checks, and project configuration.
+
+Use it with Codex, local Work, Cursor, Claude Code, Hermes, or a compatible client.
+
+Start with deterministic checks and the agent you already use.
+
+A dedicated GPU, local model, and extra LLM account are optional.
 
 [Get started](#quickstart-install-the-minimum-then-choose-extras) ·
 [Choose capabilities](#choose-your-capabilities) · [Hardware](#what-your-hardware-can-run) ·
 [Client setup](docs/clients.md) · [Test release](https://github.com/TmRxJD/kritic/releases/tag/v0.5.0-test.14)
 
-> During this test release, independently verify findings. Reproduce Kritic defects, fix them with regression coverage, and submit a PR. Shipping and acceptance decisions stay with the people responsible for the work.
+> Verify findings independently during this test release.
+>
+> Reproduce Kritic defects, fix them with regression coverage, and submit a PR.
+>
+> The people responsible for the work decide what to accept and ship.
 
 ## What Kritic governs
 
-A fixture can be current while its test still checks the wrong outcome. Expand the table to see what each check can establish.
+A current fixture can still test the wrong outcome.
+
+Expand the table to see what each check can establish.
 
 <details>
 <summary>Checks and their evidence boundaries</summary>
@@ -44,11 +62,44 @@ A fixture can be current while its test still checks the wrong outcome. Expand t
 
 ## How it fits your workflow
 
-1. **Name the behavior you need.** Write acceptance assertions from actual repository rules, and record which requirements are still unknown. [Work contracts](docs/contracts.md) · [Repository policies](docs/repository-policy.md)
-2. **Check what the assertions exercised.** Collect the inputs, the validator result, and the evidence it produced. Use the setup guide to resolve ordinary configuration gaps. [Agent setup](docs/agent-setup.md)
-3. **Investigate a disagreement.** Read the source and reproduce the finding. When debugging stalls, compare a stale expectation, a regression, and any other explanations the evidence supports. [Framing review](docs/framing.md)
-4. **Install the enforcement you need.** Choose scoped commit hooks or CI checks. Test and invariant contracts share a graph with work-contract checks. [Test and invariant contracts](docs/staleness.md)
-5. **Recheck after the edit.** Run fresh validators. Use optionally saved review history to compare findings over time. [Review history](docs/memory-adapter.md)
+
+1. **Name the behavior you need.**
+
+   Write acceptance assertions from the repository’s rules and record any unknowns.
+
+   [Work contracts](docs/contracts.md) · [Repository policies](docs/repository-policy.md)
+
+2. **Check what the assertions exercised.**
+
+   Collect the inputs, the validator result, and the evidence it produced.
+
+   Use the setup guide to resolve configuration gaps.
+
+   [Agent setup](docs/agent-setup.md)
+
+3. **Investigate a disagreement.**
+
+   Read the source and reproduce the finding.
+
+   If debugging stalls, weigh a stale expectation, a regression, and other explanations the evidence supports.
+
+   [Framing review](docs/framing.md)
+
+4. **Install the enforcement you need.**
+
+   Choose scoped commit hooks or CI checks.
+
+   Test and invariant contracts share a graph with work-contract checks.
+
+   [Test and invariant contracts](docs/staleness.md)
+
+5. **Recheck after the edit.**
+
+   Run fresh validators.
+
+   Save review history if you want to compare findings over time.
+
+   [Review history](docs/memory-adapter.md)
 
 <details>
 <summary>Where evidence and enforcement meet</summary>
@@ -67,7 +118,11 @@ flowchart LR
 
 ### Give a governance decision better evidence
 
-When today’s source and yesterday’s fixture disagree, ask who owns the rule, what changed, and what would settle the disagreement. These optional companions help at different points in that decision.
+When today’s source and yesterday’s fixture disagree, start by asking who owns the rule.
+
+Find out what changed and what evidence would settle the disagreement.
+
+These companions can help you answer those questions.
 
 | Decision | What to bring to Kritic |
 | --- | --- |
@@ -78,16 +133,44 @@ When today’s source and yesterday’s fixture disagree, ask who owns the rule,
 | **What action would unblock the review?** | Use [Jiminy](https://github.com/TmRxJD/jiminy) at a checkpoint with changed evidence to choose one next action, such as checking the canonical fixture before editing a baseline. |
 | **Can the next session reproduce the decision?** | Use [Session Discipline](https://github.com/TmRxJD/session-discipline) to retain the original request, corrections, current evidence, and dirty work for a handoff. Kritic’s optional session checks can review declared handoff evidence. |
 
-Choose companions as needed. Kritic’s deterministic checks work independently.
+Kritic’s deterministic checks work independently.
 
 ## Quickstart: install the minimum, then choose extras
 
-**Windows x86-64 is the full tested distribution.** The Apple Silicon archive contains the CLI filter and Kev Tools provenance/worktree companion. The full Mac MCP server requires a source build.
+**Windows x86-64 is the full tested distribution.**
 
-1. Download [v0.5.0-test.14](https://github.com/TmRxJD/kritic/releases/tag/v0.5.0-test.14) for Windows, verify it against `SHA256SUMS`, and extract it into a persistent location. The ZIP includes `kritic.exe`, `kev.exe`, `kev-filter.exe`, the skill, examples, docs, and an optional desktop harness. Install the [Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) if needed.
-2. Open PowerShell in the extracted folder. Use the commands below for a fresh install. For an existing installation, back up your settings and merge the choices you need. The minimum setup runs without Rust, Python, Node, Ollama, a model, or a separate API key.
-3. Connect **both the MCP server and the skill** using the [client setup instructions](docs/clients.md). Reconnect MCP after changing its executable or global configuration.
-4. Call `status(start=false, base_dir=<actual repository>)` and follow its setup guidance. Then review a small real change using `artifact_validate(use_model=false)` and a project validator that exercises the changed behavior.
+The Apple Silicon archive includes the CLI filter and Kev Tools for provenance and worktree coordination.
+
+Build from source for the full MCP server on Mac.
+
+
+1. Download [v0.5.0-test.14](https://github.com/TmRxJD/kritic/releases/tag/v0.5.0-test.14) for Windows.
+
+   Verify it against `SHA256SUMS` and extract it to a folder you’ll keep.
+
+   The ZIP includes `kritic.exe`, `kev.exe`, `kev-filter.exe`, the skill, examples, and docs.
+
+   It also includes an optional desktop harness.
+
+   Install the [Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) if needed.
+
+2. Open PowerShell in the extracted folder.
+
+   Use the commands below for a fresh install.
+
+   If you already have Kritic, back up your settings and merge the options you need.
+
+   The minimum setup runs without Rust, Python, Node, Ollama, a model, or a separate API key.
+
+3. Connect **both the MCP server and the skill** using the [client setup instructions](docs/clients.md).
+
+   Reconnect MCP after changing its executable or global configuration.
+
+4. Call `status(start=false, base_dir=<actual repository>)` and follow its setup guidance.
+
+   Run `artifact_validate(use_model=false)` on a small real change.
+
+   Use a project validator to exercise the changed behavior.
 
 ```powershell
 $env:KRITIC_HOME = (Resolve-Path .).Path
@@ -98,13 +181,21 @@ Copy-Item .\examples\profiles\minimal.toml .\kritic.toml
 .\bin\kritic.exe doctor
 ```
 
-The minimal profile exposes artifact, work-contract, resource, and hygiene checks plus utilities. Extra capability groups need their own toggle and any listed dependencies.
+The minimal profile includes artifact, work-contract, resource, and hygiene checks plus utilities.
 
-If a check cannot collect evidence, run `doctor --base-dir <repo> --json` or project-scoped status for setup guidance. Derive missing project contracts from the repository’s actual rules. [Agent setup and recovery](docs/agent-setup.md)
+Enable each extra capability group and install its listed dependencies.
+
+If a check cannot collect evidence, run `doctor --base-dir <repo> --json` or project-scoped status.
+
+Write any missing contracts from the repository’s actual rules.
+
+[Agent setup and recovery](docs/agent-setup.md)
 
 ## Filter noisy command output
 
-A tool can return the most relevant lines and still miss the cause of a failure. Kev saves the complete streams and exit status so you can retrieve the original evidence.
+A filtered excerpt can miss the cause of a failure.
+
+Kev saves the complete streams and exit status so you can retrieve the original evidence.
 
 ```sh
 kev run --goal "Find test failures and their causes" -- cargo test
@@ -113,15 +204,37 @@ kev show /path/to/runs/run-ID --stream stderr --from 1 --lines 30
 kev run --kev --kev-url http://127.0.0.1:8009/v1/systemone --kev-model kev-latest -- cargo test
 ```
 
-Use `bin/kev.exe` on Windows or `bin/kev` from the Apple Silicon CLI archive. `kev-filter` is an equivalent alias.
+Use `bin/kev.exe` on Windows or `bin/kev` from the Apple Silicon CLI archive.
 
-Deterministic filtering needs no model, GPU, or MCP. Optional Kev ranks ordinary stdout. Excerpts are bounded and can clip useful text. Private logs have no automatic redaction or retention. Read the raw evidence before drawing a conclusion. [Setup, limits, exit codes, and source builds](docs/cli-filter.md)
+`kev-filter` is an equivalent alias.
 
-On an 8 GB M1, deterministic filtering reduced bytes by about **97.7%** for one noisy synthetic command and preserved failure evidence. The optional Kev-0.8B model ran and kept every scored candidate. The measurement covers output bytes on that fixture. [M1 validation](docs/mac-kev-filter-validation.md)
+Deterministic filtering needs no model, GPU, or MCP.
+
+Optional Kev ranking applies to ordinary stdout.
+
+Bounded excerpts can clip useful text, so check the raw evidence before drawing a conclusion.
+
+Private logs have no automatic redaction or retention.
+
+[Setup, limits, exit codes, and source builds](docs/cli-filter.md)
+
+On an 8 GB M1, deterministic filtering cut output by about **97.7%** for one noisy synthetic command.
+
+The filtered output preserved failure evidence.
+
+The optional Kev-0.8B model ran and kept every scored candidate.
+
+The measurement covers output bytes on that fixture.
+
+[M1 validation](docs/mac-kev-filter-validation.md)
 
 ## Choose your capabilities
 
-Enable the groups you need under `[capabilities]` in `$KRITIC_HOME/kritic.toml`, then reconnect MCP. For deterministic use, leave `[review].backend` and `[vision].backend` at `"off"`. [Example configuration and environment overrides](examples/kritic.toml)
+Enable the groups you need under `[capabilities]` in `$KRITIC_HOME/kritic.toml`, then reconnect MCP.
+
+For deterministic use, leave `[review].backend` and `[vision].backend` at `"off"`.
+
+[Example configuration and environment overrides](examples/kritic.toml)
 
 <details>
 <summary>Capability toggles, prerequisites, and tools</summary>
@@ -144,17 +257,35 @@ Enable the groups you need under `[capabilities]` in `$KRITIC_HOME/kritic.toml`,
 
 </details>
 
-For fresh deterministic optional setup, use `--yes --backend off --no-vision --no-register`. Add `--no-scanners` to provision harness groups alone or `--no-harness` to provision scanners without browser and desktop tooling.
+For fresh deterministic optional setup, use `--yes --backend off --no-vision --no-register`.
 
-Review `setup --help` and existing settings first, especially if reviewers are already configured. Setup can download dependencies. The skill itself requires no new model or API account.
+Add `--no-scanners` to provision harness groups alone.
 
-`KRITIC_CONFIG` and other environment overrides take precedence over the file. Use status to check the effective settings. `doctor --online` explicitly calls a reviewer. [Source builds](docs/getting-started.md#install-from-source-and-configure)
+Add `--no-harness` to provision scanners without browser and desktop tooling.
+
+Review `setup --help` and existing settings first, especially if you already configured reviewers.
+
+Setup can download dependencies.
+
+The skill itself requires no new model or API account.
+
+`KRITIC_CONFIG` and other environment overrides take precedence over the file.
+
+Use status to check the effective settings.
+
+`doctor --online` explicitly calls a reviewer.
+
+[Source builds](docs/getting-started.md#install-from-source-and-configure)
 
 ## What your hardware can run
 
-You can run the core checks on a CPU. Enable heavier tools for the evidence you need and budget separately for builds, browsers, and scanners.
+You can run the core checks on a CPU.
 
-**16 GB system RAM** is a practical recommendation for ordinary IDE and browser use. Kritic has no measured minimum for that workload.
+Enable heavier tools for the evidence you need and budget separately for builds, browsers, and scanners.
+
+**16 GB system RAM** is a practical recommendation for ordinary IDE and browser use.
+
+Kritic has no measured minimum for that workload.
 
 <details>
 <summary>CPU, cloud, and local GPU configurations</summary>
@@ -169,15 +300,33 @@ You can run the core checks on a CPU. Enable heavier tools for the evidence you 
 
 </details>
 
-Windows desktop automation requires an interactive Windows desktop. Local Work, Codex, and Cursor can use a local installation. Remote workers need their own installation and accessible tools.
+Windows desktop automation requires an interactive Windows desktop.
 
-Kritic uses stdio MCP. Linux/macOS core and browser paths still need field validation. The release’s Apple Silicon package covers the CLI filter and Kev Tools companion.
+Local Work, Codex, and Cursor can use a local installation.
+
+Remote workers need their own installation and access to the tools.
+
+Kritic uses stdio MCP.
+
+Linux and macOS core and browser paths still need field validation.
+
+The Apple Silicon package covers the CLI filter and Kev Tools companion.
 
 ## Optional cloud or local review
 
-Let the agent you already use interpret deterministic checks. Add a separate Kritic reviewer if you want another advisory opinion.
+Let the agent you already use interpret deterministic checks.
 
-Cloud review supports OpenAI, OpenAI-compatible chat endpoints, Anthropic, Gemini, and JEV. Choose an exact model ID and credential environment variable, then verify protocol support. Self-reported cloud confidence has no inherited local calibration. Screenshots go to a cloud reviewer only if you enable cloud vision. [Cloud setup](docs/cloud.md) · [Local models](docs/getting-started.md#optional-local-models)
+Add a Kritic reviewer if you want a separate advisory opinion.
+
+Cloud review supports OpenAI, OpenAI-compatible chat endpoints, Anthropic, Gemini, and JEV.
+
+Choose an exact model ID and credential environment variable, then verify protocol support.
+
+Local calibration does not carry over to self-reported cloud confidence.
+
+Screenshots go to a cloud reviewer only if you enable cloud vision.
+
+[Cloud setup](docs/cloud.md) · [Local models](docs/getting-started.md#optional-local-models)
 
 <details>
 <summary>Cloud example, local memory controls, and context options</summary>
@@ -193,35 +342,100 @@ key_env = "OPENROUTER_API_KEY"
 max_output_tokens = 4096
 ```
 
-Compatible native Kev servers default to adaptive `auto` memory mode. Choose `low-commit` for streamed GPU weights or `high-commit` for resident weights. Kritic can request a temporary acknowledged memory yield for local vision or `ui_test` work, then release it before Kev triage.
+Compatible native Kev servers default to adaptive `auto` memory mode.
 
-The memory feature needs a compatible native server. Older servers and off/cloud backends need no changes. Check actual available resources and OS pagefile settings separately. [Memory profiles and reservations](docs/model-memory.md)
+Choose `low-commit` for streamed GPU weights or `high-commit` for resident weights.
 
-Model context helpers require `context=true` and a text backend. Hermes archive/recall is a separate opt-in. Its absolute caps account for actual model context length and supplied whole-request overhead.
+Kritic can request a temporary, acknowledged memory yield for local vision or `ui_test`.
 
-Apple Silicon users can opt into [native Kev-0.8B MLX testing](docs/mac-mlx.md) without laya. The pinned M1 profile uses bounded short requests and produces advisory probabilities. The separate 4B template needs a larger Mac and fresh quality checks.
+It releases the yield before Kev triage.
+
+This memory feature needs a compatible native server.
+
+Older servers and off/cloud backends need no changes.
+
+Check available resources and OS pagefile settings separately.
+
+[Memory profiles and reservations](docs/model-memory.md)
+
+Model context helpers require `context=true` and a text backend.
+
+Hermes archive/recall is a separate opt-in.
+
+Its absolute caps account for the model’s actual context length and supplied whole-request overhead.
+
+On Apple Silicon, opt into [native Kev-0.8B MLX testing](docs/mac-mlx.md) without laya.
+
+The pinned M1 profile uses short, bounded requests and produces advisory probabilities.
+
+The separate 4B template needs a larger Mac and fresh quality checks.
 
 </details>
 
 ## Why Kritic: Kev + critic
 
-Kev assigns categories to bounded inputs, such as relevance, issue type, or evidence sufficiency. It supplies optional typed opinions when real tool results need triage.
+Kev triages real tool results by assigning categories to bounded inputs.
 
-Your agent verifies the finding. Typed output alone cannot establish calibration or correctness, and a model can flag correct code or miss subtle bugs.
+It can offer an advisory judgment about relevance, issue type, or evidence sufficiency.
 
-The Rust core owns process, browser, and file lifetimes and coordinates optional model resources. The compiled core needs no Python or Node runtime or garbage collector. Optional tools carry their own dependencies, and external commands run with your privileges. [Architecture](docs/architecture.md)
+Your agent verifies the finding.
+
+Typed output alone cannot establish calibration or correctness.
+
+A model can flag correct code or miss subtle bugs.
+
+The Rust core owns process, browser, and file lifetimes and coordinates optional model resources.
+
+The compiled core runs without Python, Node, or a garbage collector.
+
+Optional tools carry their own dependencies.
+
+External commands run with your privileges.
+
+[Architecture](docs/architecture.md)
 
 ## Evidence from real use
 
-Tracker’s intentional JavaScript NUL separator looked binary to the governance check. An independent syntax validation showed that the source was valid. Kritic now distinguishes this UTF-8 warning from actual coverage failures. [Tracker audit](docs/repository-policy.md#first-tracker-audit)
+Tracker’s intentional JavaScript NUL separator looked binary to the governance check.
+
+An independent syntax check showed the source was valid.
+
+Kritic now reports this UTF-8 warning separately from coverage failures.
+
+[Tracker audit](docs/repository-policy.md#first-tracker-audit)
 
 <details>
 <summary>Other reproduced results and what they cover</summary>
 
-- **GPU-free validation.** A focused independent/Kritic rerun of Towerium’s controller tests on 2026-10-10 recorded **78 passed, no failures or skips**, with Kev off. The result covers the executed assertions. [Public record](https://github.com/TmRxJD/towerium/blob/778febf06ef81a606829997fea8be59a2b52cbe2/VALIDATION.md)
-- **Contract drift.** The change-and-sync example uses independent control-ID vectors, derived fixtures, and two mapped test files. Regenerating the fixture retained `authority_changed`. The run checked three declared invariant bindings. [Workflow](docs/staleness.md)
-- **Project checks.** Beat Agent’s `map-score` plugin rejected a synthetic overlapping-note map. That run verified the detector on the synthetic map.
-- **Browser observations.** Independent reproduction exposed focus-only and scroll-only effects in native and legacy testers, and both were corrected. Missing scanners, stale hashes, and empty or optional-only contracts leave gaps.
+- **GPU-free validation.**
+
+  On 2026-10-10, a focused independent/Kritic rerun of Towerium controller tests with Kev off recorded **78 passed, no failures or skips**.
+
+  The result covers the assertions that ran.
+
+  [Public record](https://github.com/TmRxJD/towerium/blob/778febf06ef81a606829997fea8be59a2b52cbe2/VALIDATION.md)
+- **Contract drift.**
+
+  The change-and-sync example uses independent control-ID vectors, derived fixtures, and two mapped test files.
+
+  Regenerating the fixture retained `authority_changed`.
+
+  The run checked three declared invariant bindings.
+
+  [Workflow](docs/staleness.md)
+- **Project checks.**
+
+  Beat Agent’s `map-score` plugin rejected a synthetic overlapping-note map.
+
+  The run verified the detector on that map.
+
+- **Browser observations.**
+
+  Independent reproduction exposed focus-only and scroll-only effects in native and legacy testers.
+
+  Both were corrected.
+
+  Missing scanners, stale hashes, and empty or optional-only contracts leave gaps.
 
 [Field evidence and reproducers](docs/field-evidence.md) records input scope, observed results, and limitations.
 
@@ -232,19 +446,72 @@ Tracker’s intentional JavaScript NUL separator looked binary to the governance
 <details>
 <summary>Open dependencies, observation gaps, and experimental capabilities</summary>
 
-- **Command evidence.** Filtering can clip diagnostics or add more metadata than a short command emits. Kev ranking remains uncalibrated. Check the raw logs. [CLI limits](docs/cli-filter.md)
-- **Browser dependency.** The browser stack resolves `block-buffer 0.10.4` through chromiumoxide’s WebSocket dependencies. The published fix for [GHSA-qwgh-2vcv-g2f7](https://github.com/advisories/GHSA-qwgh-2vcv-g2f7) requires a semver-major dependency change. Kritic exploitability is unknown. The standalone filter has no dependency on the browser stack. [Issue #24](https://github.com/TmRxJD/kritic/issues/24)
-- **Browser and desktop coverage.** Canvas, audio, and app-state effects can remain unobserved. Windows desktop fixtures have intermittently emitted empty output. Focused reruns passed, and the original full-suite failure remains recorded. [Canvas issue #1](https://github.com/TmRxJD/kritic/issues/1)
-- **Visual review.** Judgments are uncalibrated and return `approval=null`. Use rubrics and reference screenshots to review specific visual goals. [Visual guidance](docs/visual-quality.md)
-- **Static evidence.** Hashes and regex bindings cover declared source and guard patterns. Verify semantics, reachability, CI execution, branch protection, and overall coverage with their own evidence.
-- **History.** Reports are explicit snapshots and jcode-format export is separate and low-trust. The CPU semantic-map experiment missed its retrieval-quality gates and remains off by default. [Measurements](docs/semantic-map.md) · [History and export limits](docs/memory-adapter.md)
-- **Platform and efficiency measurements.** Local GPU, provider, and OS combinations need field validation. Reference-token reductions measure MCP discovery. Billing savings remain unmeasured. [Schema budget](docs/schema-budget.md)
+- **Command evidence.**
+
+  Filtering can clip diagnostics or add more metadata than a short command emits.
+
+  Kev ranking remains uncalibrated.
+
+  Check the raw logs.
+
+  [CLI limits](docs/cli-filter.md)
+- **Browser dependency.**
+
+  The browser stack resolves `block-buffer 0.10.4` through chromiumoxide’s WebSocket dependencies.
+
+  The published fix for [GHSA-qwgh-2vcv-g2f7](https://github.com/advisories/GHSA-qwgh-2vcv-g2f7) requires a semver-major dependency change.
+
+  Kritic exploitability is unknown.
+
+  The standalone filter runs independently of the browser stack.
+
+  [Issue #24](https://github.com/TmRxJD/kritic/issues/24)
+- **Browser and desktop coverage.**
+
+  Tests can miss canvas, audio, and app-state effects.
+
+  Windows desktop fixtures have intermittently emitted empty output.
+
+  Focused reruns passed, and the original full-suite failure remains recorded.
+
+  [Canvas issue #1](https://github.com/TmRxJD/kritic/issues/1)
+- **Visual review.**
+
+  Judgments are uncalibrated and return `approval=null`.
+
+  Use rubrics and reference screenshots to review specific visual goals.
+
+  [Visual guidance](docs/visual-quality.md)
+- **Static evidence.**
+
+  Hashes and regex bindings cover declared source and guard patterns.
+
+  Verify semantics, reachability, CI execution, branch protection, and overall coverage with their own evidence.
+
+- **History.**
+
+  Reports are explicit snapshots, with a separate low-trust jcode-format export.
+
+  The CPU semantic-map experiment missed its retrieval-quality gates and remains off by default.
+
+  [Measurements](docs/semantic-map.md) · [History and export limits](docs/memory-adapter.md)
+- **Platform and efficiency measurements.**
+
+  Local GPU, provider, and OS combinations need field validation.
+
+  Reference-token reductions measure MCP discovery.
+
+  Billing savings remain unmeasured.
+
+  [Schema budget](docs/schema-budget.md)
 
 </details>
 
 ## Review a work contract
 
-Write `.kritic/contract.toml` from your project’s real requirements. The [example](examples/contract.toml) shows the syntax.
+Write `.kritic/contract.toml` from your project’s real requirements.
+
+The [example](examples/contract.toml) shows the syntax.
 
 ```sh
 kritic contract --base-dir .
@@ -252,7 +519,9 @@ kritic contract --base-dir .
 kritic contract --base-dir . --run-commands
 ```
 
-Use `--run-commands` after reviewing the declared commands, which run with your privileges. Project commands remain unverified until run.
+Review the declared commands before using `--run-commands`, since they run with your privileges.
+
+Project commands remain unverified until run.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -260,11 +529,17 @@ Use `--run-commands` after reviewing the declared commands, which run with your 
 | `1` | Violations found. |
 | `2` | Results remain unverified. |
 
-Pair static `test_freshness` and `invariants` checks with validators that exercise real behavior. [Format and enforcement](docs/contracts.md)
+Pair static `test_freshness` and `invariants` checks with validators that exercise real behavior.
+
+[Format and enforcement](docs/contracts.md)
 
 ## Testing and contributing
 
-If Kritic’s finding seems wrong, keep the original evidence and reproduce the disagreement independently. Fix confirmed defects with regression coverage. [Tester guide](docs/testing-release.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
+If a finding seems wrong, keep the original evidence and reproduce the disagreement independently.
+
+Fix confirmed defects with regression coverage.
+
+[Tester guide](docs/testing-release.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 
 ```sh
 cargo fmt --all -- --check
@@ -276,11 +551,29 @@ python -m pytest integrations/hermes/tests
 python scripts/test_calibration_policy.py
 ```
 
-Live models and APIs are opt-in. Offline mocks cover the configured cases. Report actual false positives, false negatives, setup gaps, and useful findings. Keep private code, credentials, and reports out of public issues. [Agent setup](docs/agent-setup.md)
+Live models and APIs are opt-in.
+
+Offline mocks cover the configured cases.
+
+Report actual false positives, false negatives, setup gaps, and useful findings.
+
+Keep private code, credentials, and reports out of public issues.
+
+[Agent setup](docs/agent-setup.md)
 
 ## Documentation
 
-**Test.14 prompt intake.** Opt in to small local Qwen, a direct cloud API, or the official Codex CLI with an existing login for advisory briefs. Native hooks add advisory context and preserve the user’s original authority. Enable only the stages and providers you need. Direct OAuth and a full task manager are separate capabilities. [Prompt intake pipeline](docs/prompt-pipeline.md)
+**Test.14 prompt intake.**
+
+For advisory briefs, opt into small local Qwen, a direct cloud API, or the official Codex CLI with an existing login.
+
+Native hooks add advisory context and preserve the user’s original authority.
+
+Enable only the stages and providers you need.
+
+Direct OAuth and a full task manager are separate capabilities.
+
+[Prompt intake pipeline](docs/prompt-pipeline.md)
 
 [Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) ·
 [Client setup](docs/clients.md) · [All tools](docs/tools.md) ·
@@ -289,4 +582,6 @@ Live models and APIs are opt-in. Offline mocks cover the configured cases. Repor
 [Technical debt](docs/technical-debt.md) · [Review history](docs/memory-adapter.md) ·
 [Architecture](docs/architecture.md) · [Security audit](docs/security-audit.md) · [Policy runner](docs/policy-runner.md) · [Other Kev testing uses](docs/kev-testing-uses.md)
 
-[Apache-2.0 license](LICENSE). Optional models, runtimes, scanners, and other dependencies retain their own licenses.
+[Apache-2.0 license](LICENSE).
+
+Optional models, runtimes, scanners, and other dependencies retain their own licenses.
