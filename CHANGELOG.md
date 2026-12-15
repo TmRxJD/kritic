@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated the README title to showcase the skill's tagline.
+
 - Rework the README around verifying a real change. Preserve setup flags, evidence limits, and platform details, and document six optional companions for source verification, scoping, structural evidence, debugging, checkpoint decisions, and handoffs.
 
 ## 0.5.0-test.14 — test release (2026-11-19)

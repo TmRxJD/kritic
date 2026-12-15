@@ -1,4 +1,4 @@
-# Kritic
+# Kritic — Kev Meets Critic
 
 An agent changes a rule, runs the tests, and reports that everything passed.
 
